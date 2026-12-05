@@ -6,7 +6,7 @@
 ## 开发进度（6 步渐进式落地）
 
 - [x] **Step 1**：项目骨架、统一网关配置（`app/config.py`）与全链路核心数据结构（`app/schemas.py`），通过 105 条金标准全量结构校验
-- [ ] **Step 2**：知识库解析与入库（`kb_rule` + `kb_chunk` + `must_include` 例外自动关联 + SQLite/PG 双存储）
+- [x] **Step 2**：知识库解析与入库（`kb_rule` + `kb_chunk` + `must_include` 例外自动关联 + SQLite/PG 双存储）
 - [ ] **Step 3**：16 位订单号入口拦截 + 基于 105 条事实快照的三层并发取证工具
 - [ ] **Step 4**：R1–R4 四路并行召回 + RRF 融合 + 重排 + 1.2s 超时降级与配额组装
 - [ ] **Step 5**：统一网关 LLM 裁定 + 第 ⑥ 步引用硬校验 + 坐席确认与幂等执行回流
