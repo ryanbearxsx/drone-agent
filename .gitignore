@@ -1,0 +1,23 @@
+# 环境变量与密钥（绝不提交真实 API Key）
+.env
+.env.local
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 本地数据库与评测运行产物
+*.db
+*.sqlite
+*.sqlite3
+eval_runs/
+data/
+
+# IDE 配置
+.vscode/
+.idea/
+.DS_Store
