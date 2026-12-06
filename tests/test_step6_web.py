@@ -198,6 +198,40 @@ async def run_tests() -> None:
                 f"P50={met['p50_ms']}ms | 单均成本={met['avg_cost_fen']:.4f}分 | 快速意图命中率={met['fast_intent_hit_rate']*100:.0f}%"
             )
 
+            # 8. POST /api/adjudicate/stream (SSE 流式推送入口拦截与阶段进度)
+            r_sse = await client.post(
+                "/api/adjudicate/stream",
+                json={
+                    "case_id": "Q102-SSE",
+                    "request": {
+                        "order_id": q102["order_id"],
+                        "customer_turns": q102["customer_turns"],
+                        "agent_note": "",
+                        "meta": q102["meta"],
+                    },
+                },
+            )
+            assert r_sse.status_code == 200
+            assert "event: progress" in r_sse.text and "event: result" in r_sse.text
+            print("[PASS] 8. POST /api/adjudicate/stream SSE 阶段流式推送验证通过")
+
+            # 9. 坐席鉴权拦截（开启 API_AUTH_TOKEN 后无头返回 401，带正确头放行 200）
+            orig_token = main_module.settings.api_auth_token
+            try:
+                main_module.settings.api_auth_token = "seat-secret-test"
+                r_401 = await client.get("/api/metrics")
+                assert r_401.status_code == 401
+                r_200 = await client.get("/api/metrics", headers={"X-API-Token": "seat-secret-test"})
+                assert r_200.status_code == 200
+                print("[PASS] 9. X-API-Token 坐席鉴权护栏验证通过（无头->401，合法头->200）")
+            finally:
+                main_module.settings.api_auth_token = orig_token
+
+            # 10. 订单号脱敏检查
+            from app.observability import mask_order_id
+            assert mask_order_id("6016371053020001") == "601637******0001"
+            print("[PASS] 10. 审计日志订单号脱敏验证通过（6016371053020001 -> 601637******0001）")
+
     print("\nStep 6 Web API 全部验收通过！")
 
 

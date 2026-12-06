@@ -130,8 +130,13 @@ def build_adjudication_user_prompt(
     turns_txt = "\n".join(f"- [{t.ts}] 第{t.seq}句：{t.text}" for t in request.customer_turns)
     note_txt = request.agent_note.strip() or "（无）"
 
-    # 允许引用的白名单编号清单，帮助模型 0 幻觉
-    allowed_rule_ids = [m.rule_id for m in citable_rules if m.rule_id]
+    # 允许引用的白名单编号清单，帮助模型 0 幻觉（若系统事实无不可抗力，明确提示免责条款仅核对勿引用）
+    has_fm = bool(snap.order and snap.order.force_majeure_code)
+    allowed_rule_ids = [
+        m.rule_id
+        for m in citable_rules
+        if m.rule_id and (has_fm or m.rule_id not in ("COMP-EX-001", "COMP-EX-002"))
+    ]
     allowed_sop_ids = [m.chunk_id.split("#")[0] for m in aux_materials if m.content_type == "sop"]
     allowed_event_ids = [e.id for e in snap.events]
 

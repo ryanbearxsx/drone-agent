@@ -13,7 +13,7 @@
 | **E3** | 模块四（防幻觉硬校验） | 关闭第 ⑥ 步硬校验裸跑 Qwen vs 完整硬校验+重试消融对照（30 题分层） | `python -u coding/benchmarks/bench_e3_e4_ablation_and_faults.py` |
 | **E4** | 模块五（时延与容错） | 时延优化前后对照（7 阶段耗时/Token/成本）+ 3 项真实云端故障演练 | 同 E3 脚本 |
 | **E5** | 模块二/四/六（并发与安全） | 取证串行 vs 并发 + 10~100 并发压测 + 429 护栏 + 50 并发幂等竞态 + 热回滚 | `python coding/benchmarks/bench_e5_concurrency.py` |
-| **E6** | 模块六（规模演进） | 80 → 10,000 条 1024 维 Chunk 检索延迟与内存拐点外推 | `python coding/benchmarks/bench_e6_scale.py` |
+| **E6** | 模块六（规模演进） | 80 → 10,000 条 1024 维 Chunk：**SQLite 暴力扫 vs 真实 PostgreSQL SeqScan vs pgvector HNSW** | `python -u coding/benchmarks/bench_e6_pgvector_hnsw.py` |
 
 ---
 
@@ -128,13 +128,22 @@
 
 ---
 
-## 六、E6：知识库规模外推压测（80 → 10,000 条 Chunk 性能拐点）
+## 六、E6：真实 PostgreSQL 16.2 + pgvector 0.6.2 HNSW 万级向量检索实测对比
 
-| Chunk 规模（1024 维） | 纯 Python 暴力余弦 P50 | 纯 Python 暴力余弦 P95 | Python List 估算内存 | pgvector float32 内存 | 是否满足单路 ≤200ms 预算 |
-| ---: | ---: | ---: | ---: | ---: | --- |
-| **80（当前两城体量）** | **8.36ms** | **11.32ms** | 2.81 MB | 0.31 MB | ✅ 充足（本地直扫即可） |
-| **1,000（十余城拐点）** | **118.15ms** | **359.90ms** | 35.16 MB | 3.91 MB | ❌ **性能拐点：必须切 pgvector HNSW** |
-| 5,000（全国多城） | 778.19ms | 1,239.55ms | 175.78 MB | 19.53 MB | ❌ 击穿整条 1.2s 检索红线 |
-| 10,000（全国万级） | 998.56ms | 1,123.28ms | 351.56 MB | 39.06 MB | ❌ 内存膨胀 9 倍、延迟超标 5 倍 |
+通过本机原生内嵌 PostgreSQL 16.2 + `pgvector 0.6.2`（`pgserver` + `psycopg 3`），零成本完成两项真实验证：
+1. **生产建表与适配器 100% 跑通**：执行 `coding/sql/init_pgvector.sql` 创建全部 8 张表与 HNSW/GIN 索引，实跑 `app/kb/store_pgvector.py`（`PGVectorKBStore`），加载 26 条 `kb_rule`、80 条 `kb_chunk`，`search_vector_chunks()` 与 `get_rule_with_must_include("COMP-TIMEOUT-001")` 联动验证通过；
+2. **80 → 10,000 条 1024 维 `vector(1024)` 实测对比**（`EXPLAIN` 确认每档均命中 `idx_bench_vec_hnsw`，HNSW 参数 `m=16, ef_construction=128`）：
 
-> **演进决策依据**：当知识库跨过 **~1,000 条 Chunk** 时，必须启用我们已预留的 `KB_STORAGE_BACKEND=pgvector`（`sql/init_pgvector.sql` + `app/kb/store_pgvector.py`）配合 **HNSW 近似索引 + 城市前置分片过滤**，同时将向量存储从 Python 对象降为紧凑 `float32`（省 9 倍内存，万级规模仅 ~39 MB，单次 HNSW 检索可稳在 10ms 内）。
+| Chunk 规模（1024 维） | SQLite/Python 暴力扫 P95 | PG 顺序扫描 P95 | **PG pgvector HNSW P50 / P95** | HNSW Recall@10 | HNSW 加速比 (vs Python) | HNSW 建索引耗时 / 占盘 |
+| ---: | ---: | ---: | --- | ---: | ---: | --- |
+| **80（当前两城）** | 26.7ms | 1.6ms | **0.73ms / 1.17ms** | 100.0% | 22.8x | 0.02s / 0.63 MB |
+| **1,000（拐点）** | **247.1ms**（超 200ms 预算） | 9.2ms | **2.47ms / 8.69ms** | 100.0% | 28.4x | 0.40s / 7.82 MB |
+| **5,000（多城）** | 636.6ms | 18.4ms | **2.19ms / 2.43ms** | 100.0% | **262.0x** | 4.84s / 39.07 MB |
+| **10,000（万级）** | **1,090.0ms**（撞 1.2s 红线） | 31.2ms | **2.63ms / 3.09ms** | **100.0%** | **352.8x** | 15.87s / 78.13 MB |
+
+- **万级 `hnsw.ef_search` 延迟-召回调参曲线（N=10,000）**：
+  - `ef_search = 40`：P50 = **1.73ms** / P95 = **2.13ms**，Recall@10 = **99.5%**
+  - `ef_search = 100`：P50 = **2.93ms** / P95 = **3.72ms**，Recall@10 = **100.0%**
+  - `ef_search = 200`：P50 = **4.51ms** / P95 = **5.24ms**，Recall@10 = **100.0%**
+  - 实测结论：**超过 1,000 条 Chunk 切 `KB_STORAGE_BACKEND=pgvector` + HNSW (`m=16, ef_construction=128, ef_search=100`)，万级规模检索 P95 从 1,090ms 暴降至 3.09ms（提速 352.8 倍），同时保持 100% Top-10 召回率！**
+

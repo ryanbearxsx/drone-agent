@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     end_to_end_timeout_seconds: float = 10.0
     max_inflight_requests: int = 64
     enable_fast_intent: bool = True
+    # 生产接口鉴权令牌（留空则本地免鉴权演示；非空时 /api/adjudicate、/api/confirm、/api/metrics 强制校验 X-API-Token）
+    api_auth_token: str = ""
 
     def resolve_path(self, raw_path: str) -> Path:
         """把配置里的相对路径转成基于 coding/ 目录的绝对路径。"""

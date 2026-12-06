@@ -270,6 +270,11 @@ class RetrievalPipeline:
             )
         return self._rerank_client
 
+    async def aclose(self) -> None:
+        if self._rerank_client is not None and not self._rerank_client.is_closed:
+            await self._rerank_client.aclose()
+            self._rerank_client = None
+
     def _get_version_snapshot(
         self, kb_version: str
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:

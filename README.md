@@ -71,14 +71,15 @@ python coding/tests/test_step6_web.py
 - **防幻觉硬校验消融（E3）**：纯本地 0.1ms 硬校验将漏放违规/算错率从 **6.7% 压降至 0.0%**；
 - **时延优化与故障演练（E4）**：高置信意图快速通道将意图耗时压降 **84.0%**（P95 降 **23.1%**），主模 503 自动切 `DeepSeek-V3`、超时 0 切备安全转人工、重排超时降级全部通过；
 - **并发、幂等竞态与热回滚（E5）**：三层并发取证提速 **3.0x**、50 并发同幂等键 **1 次执行 / 49 次拦截 / 0 资损**、30 并发读期间热回滚 **P50=8.84ms 且 0 脏读**；
-- **万级规模外推（E6）**：实测 **1,000 条 Chunk** 为本地扫描性能拐点（P95=360ms），已预留 `PostgreSQL + pgvector HNSW` 切换接口。
+- **真实 PostgreSQL + pgvector HNSW 万级对比（E6）**：在本机原生 PostgreSQL 16.2 + `pgvector 0.6.2` 上跑通 `sql/init_pgvector.sql` 与 `PGVectorKBStore`；10,000 条 1024 维向量实测 **SQLite/Python 暴力扫 P95=1,090.0ms → PG SeqScan=31.2ms → PG pgvector HNSW P95=3.09ms（提速 352.8x，Recall@10=100%）**；
+- **生产收尾能力**：支持 FastAPI `lifespan` 优雅停机释放连接池、`X-API-Token` 可选坐席鉴权、审计日志订单号脱敏（`601637******0001`）与 `POST /api/adjudicate/stream` SSE 阶段流式推送。
 
 ```powershell
 # 复现压测与消融实验
 python coding/benchmarks/bench_e2_rag_ablation.py
 python coding/benchmarks/bench_e3_e4_ablation_and_faults.py
 python coding/benchmarks/bench_e5_concurrency.py
-python coding/benchmarks/bench_e6_scale.py
+python coding/benchmarks/bench_e6_pgvector_hnsw.py
 ```
 
 ## Docker 构建与运行

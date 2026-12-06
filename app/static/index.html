@@ -426,15 +426,48 @@
       };
 
       try {
-        const resp = await fetch("/api/adjudicate", {
+        const resp = await fetch("/api/adjudicate/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || "接口调用失败");
-        CURRENT_RESULT = data;
-        renderCopilotResult(data);
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || "接口调用失败");
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+        let eventName = "";
+        const logs = [];
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parts = buf.split("\n\n");
+          buf = parts.pop() || "";
+          for (const block of parts) {
+            const lines = block.split("\n");
+            let ev = "message";
+            let dataStr = "";
+            for (const ln of lines) {
+              if (ln.startsWith("event:")) ev = ln.slice(6).trim();
+              else if (ln.startsWith("data:")) dataStr += ln.slice(5).trim();
+            }
+            if (!dataStr) continue;
+            const parsed = JSON.parse(dataStr);
+            if (ev === "progress") {
+              logs.push(`✅ ${parsed.message} (${parsed.elapsed_ms ?? 0}ms)`);
+              document.getElementById("copilot-body").innerHTML =
+                `<div class="alert-box alert-reconcile"><b>⚡ 实时执行进度（SSE 流式推送）</b><br/>${logs.map(escapeHtml).join("<br/>")}</div>`;
+            } else if (ev === "result") {
+              CURRENT_RESULT = parsed;
+              renderCopilotResult(parsed);
+            } else if (ev === "error") {
+              throw new Error(parsed.detail || "流式裁定失败");
+            }
+          }
+        }
       } catch (err) {
         document.getElementById("copilot-body").innerHTML = `<div class="alert-box alert-conflict">请求异常：${escapeHtml(err.message)}</div>`;
       } finally {

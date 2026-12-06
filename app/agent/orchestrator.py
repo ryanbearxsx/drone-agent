@@ -176,11 +176,20 @@ class CockpitAgentOrchestrator:
         enable_fast_intent: Optional[bool] = None,
         skip_validation: bool = False,
         fault_mode: Optional[str] = None,
+        progress_cb: Optional[Any] = None,
     ) -> AgentRunOutput:
         """
         执行一次完整的坐席副驾裁定建议流程（B-① 到 B-⑥）。
-        支持快速意图通道开关（enable_fast_intent）、消融校验开关（skip_validation）与故障注入（fault_mode）。
+        支持快速意图通道开关（enable_fast_intent）、消融校验开关（skip_validation）、故障注入（fault_mode）
+        与 SSE 实时阶段回调（progress_cb）。
         """
+        async def emit(stage: str, message: str, extra: Optional[dict[str, Any]] = None) -> None:
+            if progress_cb is not None:
+                payload = {"stage": stage, "message": message, **(extra or {})}
+                res = progress_cb(payload)
+                if hasattr(res, "__await__"):
+                    await res
+
         t_total = time.perf_counter()
         trace_id = generate_trace_id()
         timings: dict[str, float] = {}
@@ -196,6 +205,7 @@ class CockpitAgentOrchestrator:
         t0 = time.perf_counter()
         entry = self.fulfillment.check_entry(request)
         timings["entry_check_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        await emit("entry_check", "B-① 16位订单号准入校验完成", {"passed": entry.order_exists and entry.is_drone_order, "elapsed_ms": timings["entry_check_ms"]})
         if not (entry.order_exists and entry.is_drone_order):
             ev = await self.fulfillment.gather_evidence(request, initial_intent="入口拦截", case_id=case_id)
             adj = _build_entry_reject_adjudication(case_id, request.order_id.strip(), entry.reject_reason)
@@ -246,11 +256,17 @@ class CockpitAgentOrchestrator:
                         estimated_cost_cny=estimate_cost_cny(settings.llm_model, total_pt, total_ct),
                     )
         timings["intent_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        await emit("intent", f"B-② 一级意图识别完成：{initial_intent}", {"intent": initial_intent, "fast_hit": fast_hit, "elapsed_ms": timings["intent_ms"]})
 
         # ---------------- B-③ 三层并发取证 + 事实复核意图 ----------------
         t0 = time.perf_counter()
         evidence = await self.fulfillment.gather_evidence(request, initial_intent=initial_intent, case_id=case_id)
         timings["facts_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        await emit(
+            "facts",
+            f"B-③ 三层并发取证完成（调用 {evidence.total_tool_calls} 次，冲突 {len(evidence.snapshot.conflicts)} 项）",
+            {"effective_intent": evidence.effective_intent, "reconciled": evidence.intent_reconciled, "elapsed_ms": timings["facts_ms"]},
+        )
 
         # ---------------- B-④ 四路召回 + RRF + 重排 + 配额组装 ----------------
         t0 = time.perf_counter()
@@ -261,6 +277,11 @@ class CockpitAgentOrchestrator:
             retrieval_timeout_sec=retrieval_timeout_sec,
         )
         timings["retrieval_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        await emit(
+            "retrieval",
+            f"B-④ 四路召回与重排完成（命中 {len(retrieval.materials)} 条材料），正在生成裁定建议...",
+            {"material_count": len(retrieval.materials), "degraded": retrieval.degraded, "elapsed_ms": timings["retrieval_ms"]},
+        )
 
         # 若 3 轮无 A 级适用规则 -> 合法输出转人工，不硬调裁定模型编结论
         if not retrieval.has_applicable_rule:

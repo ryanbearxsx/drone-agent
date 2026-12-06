@@ -1,0 +1,107 @@
+{
+  "pg_runtime": {
+    "postgres_version": "PostgreSQL 16.2 on x86_64-pc-mingw64",
+    "pgvector_version": "0.6.2",
+    "rules_loaded": 26,
+    "chunks_loaded": 80,
+    "must_include_linked_count": 2,
+    "adapter_vector_search_hits": 5
+  },
+  "scale_comparison": [
+    {
+      "chunk_count": 80,
+      "vector_dim": 1024,
+      "python_sqlite_p50_ms": 12.81,
+      "python_sqlite_p95_ms": 26.72,
+      "pg_seqscan_p50_ms": 0.8,
+      "pg_seqscan_p95_ms": 1.56,
+      "pg_hnsw_p50_ms": 0.73,
+      "pg_hnsw_p95_ms": 1.17,
+      "hnsw_recall_at_10_pct": 100.0,
+      "speedup_hnsw_vs_python_p95": 22.8,
+      "speedup_hnsw_vs_pg_seq_p95": 1.3,
+      "hnsw_index_verified": true,
+      "copy_load_sec": 0.05,
+      "hnsw_build_sec": 0.02,
+      "table_size_mb": 0.01,
+      "hnsw_index_size_mb": 0.63,
+      "ef_search_sweep": []
+    },
+    {
+      "chunk_count": 1000,
+      "vector_dim": 1024,
+      "python_sqlite_p50_ms": 163.56,
+      "python_sqlite_p95_ms": 247.08,
+      "pg_seqscan_p50_ms": 3.83,
+      "pg_seqscan_p95_ms": 9.22,
+      "pg_hnsw_p50_ms": 2.47,
+      "pg_hnsw_p95_ms": 8.69,
+      "hnsw_recall_at_10_pct": 100.0,
+      "speedup_hnsw_vs_python_p95": 28.4,
+      "speedup_hnsw_vs_pg_seq_p95": 1.1,
+      "hnsw_index_verified": true,
+      "copy_load_sec": 0.31,
+      "hnsw_build_sec": 0.4,
+      "table_size_mb": 0.06,
+      "hnsw_index_size_mb": 7.82,
+      "ef_search_sweep": []
+    },
+    {
+      "chunk_count": 5000,
+      "vector_dim": 1024,
+      "python_sqlite_p50_ms": 573.33,
+      "python_sqlite_p95_ms": 636.59,
+      "pg_seqscan_p50_ms": 13.48,
+      "pg_seqscan_p95_ms": 18.43,
+      "pg_hnsw_p50_ms": 2.19,
+      "pg_hnsw_p95_ms": 2.43,
+      "hnsw_recall_at_10_pct": 100.0,
+      "speedup_hnsw_vs_python_p95": 262.0,
+      "speedup_hnsw_vs_pg_seq_p95": 7.6,
+      "hnsw_index_verified": true,
+      "copy_load_sec": 1.42,
+      "hnsw_build_sec": 4.84,
+      "table_size_mb": 0.25,
+      "hnsw_index_size_mb": 39.07,
+      "ef_search_sweep": []
+    },
+    {
+      "chunk_count": 10000,
+      "vector_dim": 1024,
+      "python_sqlite_p50_ms": 1056.91,
+      "python_sqlite_p95_ms": 1090.02,
+      "pg_seqscan_p50_ms": 29.08,
+      "pg_seqscan_p95_ms": 31.25,
+      "pg_hnsw_p50_ms": 2.63,
+      "pg_hnsw_p95_ms": 3.09,
+      "hnsw_recall_at_10_pct": 100.0,
+      "speedup_hnsw_vs_python_p95": 352.8,
+      "speedup_hnsw_vs_pg_seq_p95": 10.1,
+      "hnsw_index_verified": true,
+      "copy_load_sec": 3.71,
+      "hnsw_build_sec": 15.87,
+      "table_size_mb": 0.5,
+      "hnsw_index_size_mb": 78.13,
+      "ef_search_sweep": [
+        {
+          "ef_search": 40,
+          "p50_ms": 1.73,
+          "p95_ms": 2.13,
+          "recall_at_10_pct": 99.5
+        },
+        {
+          "ef_search": 100,
+          "p50_ms": 2.93,
+          "p95_ms": 3.72,
+          "recall_at_10_pct": 100.0
+        },
+        {
+          "ef_search": 200,
+          "p50_ms": 4.51,
+          "p95_ms": 5.24,
+          "recall_at_10_pct": 100.0
+        }
+      ]
+    }
+  ]
+}

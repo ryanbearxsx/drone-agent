@@ -35,6 +35,14 @@ def generate_trace_id() -> str:
     return f"tr-{uuid.uuid4().hex[:12]}"
 
 
+def mask_order_id(order_id: str) -> str:
+    """订单号脱敏（审计日志保留前 6 位 + 后 4 位，防明文 PII 落盘泄漏）。"""
+    oid = (order_id or "").strip()
+    if len(oid) >= 10:
+        return f"{oid[:6]}{'*' * (len(oid) - 10)}{oid[-4:]}"
+    return oid
+
+
 def estimate_cost_cny(model_id: str, prompt_tokens: int, completion_tokens: int) -> float:
     in_price, out_price = MODEL_PRICING_CNY_PER_1M.get(model_id, (1.26, 1.26))
     cost = (prompt_tokens / 1_000_000.0) * in_price + (completion_tokens / 1_000_000.0) * out_price
@@ -82,8 +90,10 @@ class TelemetryRegistry:
         with self._lock:
             self._records.append(rec)
             if persist:
+                safe_dict = asdict(rec)
+                safe_dict["order_id"] = mask_order_id(rec.order_id)
                 with self.log_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(asdict(rec), ensure_ascii=False) + "\n")
+                    f.write(json.dumps(safe_dict, ensure_ascii=False) + "\n")
 
     def reset(self) -> None:
         with self._lock:
