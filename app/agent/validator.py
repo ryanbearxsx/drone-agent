@@ -115,18 +115,49 @@ def validate_adjudication_output(
     if adj.stage_outcome == "ADJUDICATED" and adj.needs_human:
         errors.append("needs_human=true 时，stage_outcome 必须为 'TRANSFER_HUMAN' 而非 'ADJUDICATED'")
 
-    # 6. 确定性赔付公式精确算术验算（防大模型心算差几块钱）
+    # 6. 确定性赔付公式与免责前提精确核验（防大模型心算差几块钱或误套未触发的免责例外）
     rids = set(adj.cited_rule_ids)
     if adj.stage_outcome == "ADJUDICATED":
-        # 6a. 超时分段赔付 COMP-TIMEOUT-001（非补差且非免责）
-        if "COMP-TIMEOUT-001" in rids and "COMP-TIMEOUT-003" not in rids and not ({"COMP-EX-001", "COMP-EX-002"} & rids):
+        # 6.0 防误套自动带回的不可抗力例外（must_include 会始终带回 COMP-EX-001/002 供核对，无不可抗力编码严禁引用）
+        if "COMP-EX-002" in rids and order.force_majeure_code != "WX-RAIN-ORANGE":
+            errors.append(
+                f"误套免责规则：系统事实 force_majeure_code={order.force_majeure_code!r}，未触发深圳暴雨橙色预警(WX-RAIN-ORANGE)，"
+                "严禁引用或套用 COMP-EX-002（10元券），请从 cited_rule_ids 中移除 COMP-EX-002 并按实际超时分段规则重新计算！"
+            )
+        if "COMP-EX-001" in rids and not order.force_majeure_code:
+            errors.append(
+                "误套免责规则：系统事实 force_majeure_code 为空，本单不存在空管/极端天气不可抗力，"
+                "严禁引用 COMP-EX-001，请从 cited_rule_ids 中移除 COMP-EX-001 并按实际规则裁定！"
+            )
+
+        # 6a. 超时分段赔付 COMP-TIMEOUT-001（非补差且系统事实确无不可抗力）
+        if "COMP-TIMEOUT-001" in rids and "COMP-TIMEOUT-003" not in rids and not order.force_majeure_code:
             exp = calc_timeout_payout(order.paid_amount_fen, order.late_minutes)
-            if adj.coupon_amount_fen != exp:
+            if adj.coupon_amount_fen != exp or adj.refund_amount_fen != 0:
                 errors.append(
                     f"COMP-TIMEOUT-001 算术校验失败：实付 {order.paid_amount_fen} 分、超时 {order.late_minutes} 分钟，"
-                    f"向上取整到整元应发券 {exp} 分，你输出了 {adj.coupon_amount_fen} 分"
+                    f"向上取整到整元应发券 {exp} 分（不退款），你输出了 refund={adj.refund_amount_fen}, coupon={adj.coupon_amount_fen}。"
+                    f"请务必把 refund_amount_fen=0、coupon_amount_fen={exp}、compensation_amount_fen={exp}！"
                 )
-        # 6b. 深圳暴雨橙色预警专属 10 元券 COMP-EX-002（仅延误场景，不含台风取消对比）
+        # 6b. 未达超时起赔门槛 / 通知通道延迟 COMP-TIMEOUT-002
+        if "COMP-TIMEOUT-002" in rids and not order.force_majeure_code:
+            has_notify_delay = any(
+                ("通知通道" in e.detail) or ("通知" in e.detail and "延迟" in e.detail)
+                for e in snap.events
+            )
+            if has_notify_delay:
+                if adj.coupon_amount_fen != 500 or adj.refund_amount_fen != 0:
+                    errors.append(
+                        "COMP-TIMEOUT-002 核验失败：平台取餐通知通道延迟超过15分钟，应固定发放 500 分无门槛安抚券（不退款），"
+                        "请将 recommended_action='ACT-COUPON-NO-THRESHOLD'、coupon_amount_fen=500、compensation_amount_fen=500！"
+                    )
+            elif order.late_minutes < 10:
+                if adj.coupon_amount_fen != 0 or adj.refund_amount_fen != 0 or adj.recommended_action != "ACT-NO-COMP-EXPLAIN":
+                    errors.append(
+                        f"COMP-TIMEOUT-002 核验失败：本单实际超时 {order.late_minutes} 分钟（未达10分钟起赔门槛）且无平台通知通道延迟故障，"
+                        "不发放任何赔付券，请将 recommended_action='ACT-NO-COMP-EXPLAIN' 且 refund_amount_fen=0、coupon_amount_fen=0、compensation_amount_fen=0！"
+                    )
+        # 6c. 深圳暴雨橙色预警专属 10 元券 COMP-EX-002（仅延误场景，不含台风取消对比）
         if "COMP-EX-002" in rids and "COMP-EX-001" not in rids and order.force_majeure_code == "WX-RAIN-ORANGE":
             if adj.coupon_amount_fen != 1000 or adj.refund_amount_fen != 0:
                 errors.append(

@@ -15,15 +15,15 @@ from typing import Any, Optional
 from app.schemas import CockpitRequest, RetrievalResult
 from app.tools.mock_fulfillment import EvidenceBundle
 
-PROMPT_VERSION = "v1.0.0"
+PROMPT_VERSION = "v1.1.0"
 
 INTENT_SYSTEM_PROMPT = """你是美团无人机外卖座舱客服的「一级意图识别模块」。
 你只回答一个问题：顾客这次进线最核心要解决什么？
 
 必须从以下 8 个一级意图里严格选 1 个（一字不差）：
-1. 超时催送（要明确送达时间或超时怎么赔；超时顺带问赔多少仍归此类）
+1. 超时催送（要明确送达时间、质疑系统虚标送达/没收到取件通知导致久等，或超时怎么赔；超时顺带问赔多少仍归此类）
 2. 取消与退款（问取消原因、退款金额/到账时间、退红包/退券）
-3. 未收到餐（显示送达但柜子里没餐、拿到别人餐、疑被取走或清柜）
+3. 未收到餐（顾客已打开取餐柜发现格口为空、拿到别人餐、或疑被他人取走/超期清柜；若仅质疑系统乱点送达、没收到取件通知或屏幕没刷出单号、尚未开空柜丢餐，仍归「超时催送」）
 4. 餐品洒漏（洒漏、包装破损、变形、浸湿；伴随少件主诉求仍是餐品洒漏）
 5. 取餐柜异常（柜门打不开、输尾号没反应、柜机黑屏、找不到柜、柜机冒烟）
 6. 赔付与费用争议（对已有的赔付金额/门槛券不满，或质疑配送费/包装费/退款少扣）
@@ -57,13 +57,14 @@ ADJUDICATION_SYSTEM_PROMPT = """你是美团无人机外卖一线客服坐席的
 
 必须严格遵守以下 7 条铁律：
 1. **事实至上**：如果顾客原话或坐席口头补充与【可信系统事实快照】矛盾，一律以系统事实为准，且必须设 `fact_conflict_detected = true` 并在 `conflict_summary` 写清冲突点。
-2. **绝不编造编号（一票否决）**：
-   - `cited_rule_ids` 只能填写下方【允许引用的 A 级正式规则】中**本单实际触发并作为裁定依据**的 `rule_id`（`citable=true`），未触发的免责例外不要多余写入；严禁把 SOP / 话术 / 历史案例编号塞进 `cited_rule_ids`，严禁编造任何未提供的编号！
+2. **绝不编造编号与误套免责（一票否决）**：
+   - `cited_rule_ids` 只能填写下方【允许引用的 A 级正式规则】中**本单实际触发并作为裁定依据**的 `rule_id`（`citable=true`），未触发的免责例外严禁写入或套用！尤其注意：系统会自动带回 `COMP-EX-001` / `COMP-EX-002` 供核对，**仅当系统事实快照中 `force_majeure_code` 非空且精确匹配（如 `WX-RAIN-ORANGE`）时**才可引用，若 `force_majeure_code` 为 `null` 严禁引用或按 10 元券裁定！
+   - 严禁把 SOP / 话术 / 历史案例编号塞进 `cited_rule_ids`，严禁编造任何未提供的编号！
    - `cited_event_ids` 只能填写【可信系统事实快照】的 `events` 中真实存在的 `id`。
 3. **动作白名单与 200 元硬上限**：
    - `recommended_action` 与 `secondary_actions` 只能从给定的动作白名单编码中选；
    - 所有金额单位均为**分（整数）**（如 10 元 = 1000，200 元 = 20000），单笔退款或发券绝不超过 20000 分；
-   - 按比例计算的赔付金额**向上取整到整元（100 分）**（例：3300 × 0.60 = 1980 → 向上取整 2000 分）；
+   - 按比例计算的赔付金额**严格向上取整到整元（整百的整数）**，凡十位/个位非零一律进位到下一整百（例：`3300 × 0.70 = 2310 → 2400 分`，`4300 × 0.70 = 3010 → 3100 分`，绝不可向下舍去或保留十位）；
    - 必须保证 `refund_amount_fen + coupon_amount_fen == compensation_amount_fen`。
 4. **转人工红线（严禁硬编赔付）**：
    - 遇到以下任一情况必须设 `stage_outcome = "TRANSFER_HUMAN"`、`needs_human = true`、且 `refund_amount_fen = 0`、`coupon_amount_fen = 0`、`compensation_amount_fen = 0`：

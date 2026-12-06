@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>美团无人机履约智能客服 · 座舱副驾工作台</title>
+  <style>
+    :root {
+      --mt-yellow: #FFD100;
+      --mt-yellow-dark: #F2BE00;
+      --bg-dark: #1A1D24;
+      --bg-page: #F3F5F8;
+      --card: #FFFFFF;
+      --border: #E5E8EF;
+      --text-main: #1F2329;
+      --text-sub: #646A73;
+      --ok: #0F9D58;
+      --warn: #D97706;
+      --danger: #DC2626;
+      --info: #2563EB;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-main);
+    }
+    header {
+      background: var(--bg-dark);
+      color: #fff;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 3px solid var(--mt-yellow);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-badge {
+      background: var(--mt-yellow);
+      color: #111;
+      font-weight: 800;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 700; }
+    .sys-meta { display: flex; gap: 10px; font-size: 12px; color: #C9CDD4; }
+    .sys-pill { background: #2B303B; padding: 4px 10px; border-radius: 999px; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: 44% 56%;
+      gap: 16px;
+      padding: 16px 20px;
+      max-width: 1520px;
+      margin: 0 auto;
+      min-height: calc(100vh - 60px);
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+    }
+    .panel-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: #FAFBFC;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .panel-body { padding: 14px 16px; overflow-y: auto; flex: 1; }
+
+    label { display: block; font-size: 12px; color: var(--text-sub); margin-bottom: 4px; font-weight: 600; }
+    select, input, textarea {
+      width: 100%;
+      border: 1px solid #D5DAE2;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    select:focus, input:focus, textarea:focus { border-color: #1A1D24; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .row-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+
+    .order-card {
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .chat-box {
+      background: #F7F8FA;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 12px;
+      max-height: 270px;
+      overflow-y: auto;
+    }
+    .turn-item {
+      background: #fff;
+      border: 1px solid #E8EBF0;
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+    }
+    .turn-meta { font-size: 11px; color: var(--text-sub); margin-bottom: 4px; display: flex; justify-content: space-between; }
+    .turn-text { font-size: 13px; line-height: 1.5; }
+
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .btn-primary { background: var(--mt-yellow); color: #111; width: 100%; font-size: 14px; }
+    .btn-primary:hover { background: var(--mt-yellow-dark); }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; background: #EEF0F4; color: #333; }
+    .btn-ok { background: var(--ok); color: #fff; }
+    .btn-warn { background: var(--warn); color: #fff; }
+    .btn-danger { background: var(--danger); color: #fff; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .b-ok { background: #DCFCE7; color: #166534; }
+    .b-warn { background: #FEF3C7; color: #92400E; }
+    .b-danger { background: #FEE2E2; color: #991B1B; }
+    .b-info { background: #DBEAFE; color: #1E40AF; }
+    .b-gray { background: #F1F5F9; color: #475569; }
+
+    .alert-box {
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .alert-conflict { background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; }
+    .alert-reconcile { background: #EFF6FF; border: 1px solid #BFDBFE; color: #1E40AF; }
+
+    .decision-card {
+      border: 2px solid var(--bg-dark);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: #fff;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin: 10px 0;
+    }
+    .kpi {
+      background: #F8FAFC;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      text-align: center;
+    }
+    .kpi .k-label { font-size: 11px; color: var(--text-sub); }
+    .kpi .k-val { font-size: 16px; font-weight: 800; margin-top: 3px; }
+
+    .section-title { font-size: 13px; font-weight: 700; margin: 12px 0 8px; display: flex; align-items: center; gap: 6px; }
+    .timeline-item {
+      border-left: 3px solid var(--mt-yellow);
+      padding: 6px 10px;
+      margin-bottom: 6px;
+      background: #FAFBFC;
+      border-radius: 0 8px 8px 0;
+      font-size: 12px;
+    }
+    details.rule-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      background: #fff;
+      font-size: 12px;
+    }
+    details.rule-item summary { cursor: pointer; font-weight: 700; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .rule-content { margin-top: 8px; white-space: pre-wrap; color: #374151; line-height: 1.5; background: #F9FAFB; padding: 8px; border-radius: 6px; }
+
+    .confirm-box {
+      border-top: 1px dashed #CBD5E1;
+      padding-top: 12px;
+      margin-top: 12px;
+    }
+    .btn-group { display: flex; gap: 8px; margin-bottom: 10px; }
+    .modify-form {
+      background: #F8FAFC;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+      display: none;
+    }
+    .receipt-box {
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.6;
+      display: none;
+    }
+    .empty-state { text-align: center; color: var(--text-sub); padding: 60px 20px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-badge">美团无人机</span>
+      <h1>履约智能客服 · 座舱坐席副驾（Copilot）</h1>
+    </div>
+    <div class="sys-meta">
+      <span class="sys-pill" id="pill-kb">知识库: 加载中...</span>
+      <span class="sys-pill" id="pill-model">模型: 加载中...</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 左栏：坐席工作台（订单卡片 + 顾客多轮会话 + 坐席补充） -->
+    <section class="panel">
+      <div class="panel-header">
+        <span>左栏 · 顾客会话与绑定订单</span>
+        <span class="badge b-gray" id="left-case-tag">自由输入</span>
+      </div>
+      <div class="panel-body">
+        <div style="margin-bottom: 12px;">
+          <label>快速载入 105 条测试题（模拟真实进线，支持加载后自由修改）</label>
+          <select id="preset-select">
+            <option value="">-- 请选择一条预设客诉（或直接下方手动输入）--</option>
+          </select>
+        </div>
+
+        <div class="order-card">
+          <div class="row-3">
+            <div>
+              <label>系统绑定 16 位美团订单号（order_id）</label>
+              <input id="input-order-id" placeholder="例如 6016371053020001" />
+            </div>
+            <div>
+              <label>服务城市</label>
+              <select id="input-city">
+                <option value="深圳">深圳</option>
+                <option value="上海">上海</option>
+              </select>
+            </div>
+            <div>
+              <label>渠道</label>
+              <select id="input-channel">
+                <option value="IM">在线 IM</option>
+                <option value="PHONE">电话进线</option>
+              </select>
+            </div>
+          </div>
+          <div style="font-size: 11px; color: #92400E;">
+            提示：无人机与普通外卖共用 16 位纯数字单号，入口将强制校验是否存在且属于无人机配送（可试选 Q101–Q105 测拦截）。
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <label style="margin:0;">顾客多轮原话（支持多句连发；图片以文字占位描述）</label>
+          <button class="btn btn-sm" type="button" onclick="addEmptyTurn()">+ 追加一句</button>
+        </div>
+        <div class="chat-box" id="turns-container"></div>
+
+        <div style="margin-bottom: 12px;">
+          <label>坐席补充说明（可选：电话口述转记、看图核实、现场信息）</label>
+          <textarea id="input-agent-note" rows="2" placeholder="可选，不填留空即可..."></textarea>
+        </div>
+
+        <button class="btn btn-primary" id="btn-run" onclick="runAdjudication()">
+          一键生成裁定建议（B-① ~ B-⑥）
+        </button>
+      </div>
+    </section>
+
+    <!-- 右栏：副驾侧边栏（裁定卡片 + 冲突高亮 + 证据溯源 + 坐席确认幂等执行） -->
+    <section class="panel">
+      <div class="panel-header">
+        <span>右栏 · 副驾裁定建议与证据溯源</span>
+        <span id="right-latency" style="font-size:12px; color:#646A73;">等待触发</span>
+      </div>
+      <div class="panel-body" id="copilot-body">
+        <div class="empty-state">
+          请在左栏选择一条测试题（推荐先试 <b>Q001 超时</b>、<b>Q032 深圳暴雨</b>、<b>Q031 冲突纠偏</b>、<b>Q087 柜机冒烟</b>、<b>Q102 入口拦截</b>），<br />
+          然后点击「一键生成裁定建议」查看完整 9 步链路结果。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let PRESET_CASES = [];
+    let ACTION_WHITELIST = {};
+    let CURRENT_CASE_ID = "LIVE";
+    let CURRENT_RESULT = null;
+    let CURRENT_TURNS = [{ seq: 1, ts: "12:30:05", text: "都超时 20 分钟了，无人机到哪了？" }];
+
+    async function init() {
+      const [hResp, cResp] = await Promise.all([fetch("/api/health"), fetch("/api/cases")]);
+      const health = await hResp.json();
+      ACTION_WHITELIST = health.action_whitelist || {};
+      document.getElementById("pill-kb").textContent = `知识库: ${health.kb_version} (${health.storage_backend})`;
+      document.getElementById("pill-model").textContent = `主模型: ${health.llm_model}`;
+
+      const cData = await cResp.json();
+      PRESET_CASES = cData.cases || [];
+      const sel = document.getElementById("preset-select");
+      PRESET_CASES.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c.case_id;
+        const preview = (c.customer_turns[0]?.text || "").slice(0, 26);
+        opt.textContent = `${c.case_id} [${c.intent} | ${c.case_type} | ${c.meta.city}] ${preview}...`;
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", () => loadPresetCase(sel.value));
+      renderTurns();
+    }
+
+    function loadPresetCase(cid) {
+      const found = PRESET_CASES.find((c) => c.case_id === cid);
+      if (!found) {
+        CURRENT_CASE_ID = "LIVE";
+        document.getElementById("left-case-tag").textContent = "自由输入";
+        return;
+      }
+      CURRENT_CASE_ID = found.case_id;
+      document.getElementById("left-case-tag").textContent = `${found.case_id} · ${found.case_type}`;
+      document.getElementById("input-order-id").value = found.order_id;
+      document.getElementById("input-city").value = found.meta.city;
+      document.getElementById("input-channel").value = found.meta.channel;
+      document.getElementById("input-agent-note").value = found.agent_note || "";
+      CURRENT_TURNS = JSON.parse(JSON.stringify(found.customer_turns));
+      renderTurns();
+    }
+
+    function renderTurns() {
+      const box = document.getElementById("turns-container");
+      box.innerHTML = "";
+      CURRENT_TURNS.forEach((t, idx) => {
+        const div = document.createElement("div");
+        div.className = "turn-item";
+        div.innerHTML = `
+          <div class="turn-meta">
+            <span>顾客第 ${idx + 1} 句 · ${t.ts}</span>
+            ${CURRENT_TURNS.length > 1 ? `<a href="javascript:void(0)" style="color:#DC2626;" onclick="removeTurn(${idx})">删除</a>` : ""}
+          </div>
+          <input value="${escapeHtml(t.text)}" onchange="CURRENT_TURNS[${idx}].text = this.value" />
+        `;
+        box.appendChild(div);
+      });
+    }
+
+    function addEmptyTurn() {
+      const seq = CURRENT_TURNS.length + 1;
+      CURRENT_TURNS.push({ seq, ts: new Date().toTimeString().slice(0, 8), text: "" });
+      renderTurns();
+    }
+
+    function removeTurn(idx) {
+      CURRENT_TURNS.splice(idx, 1);
+      CURRENT_TURNS.forEach((t, i) => (t.seq = i + 1));
+      renderTurns();
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    async function runAdjudication() {
+      const btn = document.getElementById("btn-run");
+      btn.disabled = true;
+      btn.textContent = "正在并发取证、四路召回并生成裁定建议...";
+      document.getElementById("right-latency").textContent = "运行中...";
+
+      const validTurns = CURRENT_TURNS.filter((t) => t.text.trim().length > 0).map((t, i) => ({
+        seq: i + 1,
+        ts: t.ts || "12:00:00",
+        text: t.text.trim(),
+      }));
+      if (validTurns.length === 0) {
+        alert("请至少填写一条顾客原话！");
+        btn.disabled = false;
+        btn.textContent = "一键生成裁定建议（B-① ~ B-⑥）";
+        return;
+      }
+
+      const payload = {
+        case_id: CURRENT_CASE_ID,
+        request: {
+          order_id: document.getElementById("input-order-id").value.trim(),
+          customer_turns: validTurns,
+          agent_note: document.getElementById("input-agent-note").value.trim(),
+          meta: {
+            city: document.getElementById("input-city").value,
+            channel: document.getElementById("input-channel").value,
+            ticket_id: "TK-LIVE-" + CURRENT_CASE_ID,
+          },
+        },
+        use_remote_retrieval: true,
+        llm_timeout_sec: 15.0,
+        rerank_timeout_ms: 2500,
+        retrieval_timeout_sec: 5.0,
+        e2e_timeout_sec: 30.0,
+      };
+
+      try {
+        const resp = await fetch("/api/adjudicate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "接口调用失败");
+        CURRENT_RESULT = data;
+        renderCopilotResult(data);
+      } catch (err) {
+        document.getElementById("copilot-body").innerHTML = `<div class="alert-box alert-conflict">请求异常：${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "一键生成裁定建议（B-① ~ B-⑥）";
+      }
+    }
+
+    function renderCopilotResult(data) {
+      const adj = data.adjudication;
+      const ev = data.evidence;
+      const ret = data.retrieval;
+      const meta = data.meta;
+
+      document.getElementById("right-latency").innerHTML =
+        `总耗时 <b>${meta.total_elapsed_ms.toFixed(0)}ms</b> ｜ 重试: ${meta.retried_validation ? "是(1次)" : "否"}`;
+
+      const outcomeBadge =
+        adj.stage_outcome === "ADJUDICATED"
+          ? `<span class="badge b-ok">正常裁定建议</span>`
+          : adj.stage_outcome === "REJECT_AT_ENTRY"
+          ? `<span class="badge b-danger">B-① 入口拦截退出</span>`
+          : `<span class="badge b-warn">安全兜底转人工</span>`;
+
+      let html = "";
+
+      // 1. 意图复核提示（例如 Q031 超时 -> 取餐柜异常）
+      if (ev.intent_reconciled) {
+        html += `<div class="alert-box alert-reconcile"><b>🔄 事实复核已纠偏检索意图：</b>${escapeHtml(ev.reconcile_reason)}</div>`;
+      }
+
+      // 2. 事实冲突高亮
+      if (adj.fact_conflict_detected || (ev.snapshot.conflicts && ev.snapshot.conflicts.length > 0)) {
+        const cList = (ev.snapshot.conflicts || [])
+          .map((c) => `<li><b>${escapeHtml(c.field)}</b>：顾客称「${escapeHtml(c.customer_claim)}」 vs 系统事实「${escapeHtml(c.system_fact)}」</li>`)
+          .join("");
+        html += `<div class="alert-box alert-conflict"><b>⚠️ 检测到事实冲突（裁定以系统事实为准）：</b>${escapeHtml(adj.conflict_summary)}<ul style="margin:4px 0 0; padding-left:18px;">${cList}</ul></div>`;
+      }
+
+      // 3. 核心裁定卡片
+      const actName = ACTION_WHITELIST[adj.recommended_action]?.action_name || adj.recommended_action;
+      html += `
+        <div class="decision-card">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>${outcomeBadge} <span class="badge b-info">${escapeHtml(adj.intent)}</span></div>
+            <span style="font-size:12px; color:#646A73;">单号: ${escapeHtml(adj.order_id || "未绑定")}</span>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="k-label">责任归属</div><div class="k-val" style="font-size:13px;">${escapeHtml(adj.liability)}</div></div>
+            <div class="kpi"><div class="k-label">建议主动作</div><div class="k-val" style="font-size:12px;">${escapeHtml(actName)}</div></div>
+            <div class="kpi"><div class="k-label">建议退款</div><div class="k-val" style="color:#DC2626;">¥${(adj.refund_amount_fen / 100).toFixed(2)}</div></div>
+            <div class="kpi"><div class="k-label">建议发券</div><div class="k-val" style="color:#D97706;">¥${(adj.coupon_amount_fen / 100).toFixed(2)}</div></div>
+          </div>
+          <div style="font-size:13px; line-height:1.6; background:#F8FAFC; padding:10px; border-radius:8px;">
+            <b>裁定结论：</b>${escapeHtml(adj.decision_summary)}
+            ${adj.human_reason ? `<div style="margin-top:4px; color:#92400E;"><b>转人工原因：</b>${escapeHtml(adj.human_reason)}</div>` : ""}
+          </div>
+          <div style="margin-top:8px; font-size:12px; color:#475569;">
+            引用规则：<b>${(adj.cited_rule_ids || []).join(", ") || "无"}</b> ｜
+            引用事件：<b>${(adj.cited_event_ids || []).join(", ") || "无"}</b>
+          </div>
+        </div>
+      `;
+
+      // 4. 证据区：异常事件时间轴
+      if (ev.snapshot.events && ev.snapshot.events.length > 0) {
+        html += `<div class="section-title">📌 异常事件时间轴（B-③ 并行调用 ${ev.total_tool_calls} 个只读系统）</div>`;
+        ev.snapshot.events.forEach((e) => {
+          html += `<div class="timeline-item"><b>[${escapeHtml(e.ts)}] ${escapeHtml(e.type)}</b> <span class="badge b-gray">${escapeHtml(e.id)} · ${escapeHtml(e.source)}</span><div>${escapeHtml(e.detail)}</div></div>`;
+        });
+      }
+
+      // 5. 证据区：可点开看原文的召回规则/SOP/案例
+      if (ret && ret.materials && ret.materials.length > 0) {
+        html += `<div class="section-title">📚 召回与溯源原文（点击展开核对，degraded=${ret.degraded}）</div>`;
+        ret.materials.forEach((m) => {
+          const citeBadge = m.citable ? `<span class="badge b-ok">A级可引用</span>` : `<span class="badge b-gray">仅参考(${m.content_type})</span>`;
+          html += `
+            <details class="rule-item">
+              <summary>
+                <span>${escapeHtml(m.rule_id || m.chunk_id)}</span>
+                ${citeBadge}
+                <span class="badge b-info">${escapeHtml(m.source_channel)}</span>
+                <span style="font-weight:400; color:#646A73;">重排分 ${m.rerank_score}</span>
+              </summary>
+              <div style="margin-top:6px; font-size:11px; color:#2563EB;">命中理由：${escapeHtml(m.hit_reason)}</div>
+              <div class="rule-content">${escapeHtml(m.content)}</div>
+            </details>
+          `;
+        });
+      }
+
+      // 6. B-⑧ 坐席确认 & B-⑨ 幂等执行区（入口拦截单不显示资金执行）
+      if (adj.stage_outcome !== "REJECT_AT_ENTRY") {
+        const actOpts = Object.entries(ACTION_WHITELIST)
+          .filter(([k]) => k !== "ACT-REJECT-ENTRY")
+          .map(([k, v]) => `<option value="${k}" ${k === adj.recommended_action ? "selected" : ""}>${k} (${v.action_name})</option>`)
+          .join("");
+
+        html += `
+          <div class="confirm-box">
+            <div class="section-title" style="margin-top:0;">✅ B-⑧ 坐席最终确认与 B-⑨ 幂等执行（dry-run）</div>
+            <div class="btn-group">
+              <button class="btn btn-ok" onclick="submitConfirm('ACCEPT')">一键采纳执行</button>
+              <button class="btn btn-warn" onclick="toggleModifyBox()">修改后执行（必填理由）</button>
+              <button class="btn btn-danger" onclick="submitReject()">否决转人工（必填理由）</button>
+            </div>
+            <div class="modify-form" id="modify-form">
+              <div class="row-3">
+                <div><label>修改后动作（受白名单二次复核）</label><select id="mod-action">${actOpts}</select></div>
+                <div><label>修改后退款（元，≤200）</label><input id="mod-refund" type="number" step="1" value="${(adj.refund_amount_fen / 100).toFixed(0)}" /></div>
+                <div><label>修改后发券（元，≤200）</label><input id="mod-coupon" type="number" step="1" value="${(adj.coupon_amount_fen / 100).toFixed(0)}" /></div>
+              </div>
+              <div style="margin-bottom:8px;">
+                <label>修改理由（必填，100% 留痕回流）</label>
+                <input id="mod-reason" placeholder="例如：顾客情绪较激动，按组长特批微调金额" />
+              </div>
+              <button class="btn btn-warn" onclick="submitConfirm('MODIFY')">确认提交修改并执行</button>
+            </div>
+            <div class="receipt-box" id="receipt-box"></div>
+          </div>
+        `;
+      }
+
+      document.getElementById("copilot-body").innerHTML = html;
+    }
+
+    function toggleModifyBox() {
+      const box = document.getElementById("modify-form");
+      box.style.display = box.style.display === "block" ? "none" : "block";
+    }
+
+    async function submitReject() {
+      const reason = prompt("请输入否决理由（必填，将记入分歧台账并转人工）：");
+      if (!reason || !reason.trim()) return alert("否决必须填写理由！");
+      await submitConfirm("REJECT", reason.trim());
+    }
+
+    async function submitConfirm(decision, rejectReason = "") {
+      const adj = CURRENT_RESULT.adjudication;
+      const body = {
+        case_id: CURRENT_RESULT.case_id,
+        order_id: adj.order_id,
+        seat_id: "SEAT-DEMO-01",
+        decision,
+        reason: decision === "REJECT" ? rejectReason : (decision === "MODIFY" ? document.getElementById("mod-reason").value.trim() : ""),
+        adjudication_version: 1,
+      };
+      if (decision === "MODIFY") {
+        if (!body.reason) return alert("修改裁定必须填写理由！");
+        body.modified_action = document.getElementById("mod-action").value;
+        body.modified_refund_fen = Math.round(Number(document.getElementById("mod-refund").value || 0) * 100);
+        body.modified_coupon_fen = Math.round(Number(document.getElementById("mod-coupon").value || 0) * 100);
+      }
+
+      const resp = await fetch("/api/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      const box = document.getElementById("receipt-box");
+      box.style.display = "block";
+      if (!resp.ok) {
+        box.className = "receipt-box alert-conflict";
+        box.innerHTML = `<b>❌ 执行前二次复核拦截：</b>${escapeHtml(data.detail || "校验失败")}`;
+        return;
+      }
+      const r = data.receipt;
+      box.className = r.duplicate_blocked ? "receipt-box alert-reconcile" : "receipt-box b-ok";
+      box.innerHTML = `
+        <b>${r.duplicate_blocked ? "🛡️ 幂等拦截生效（防重复发券）" : "✅ 执行回执已生成"}</b><br />
+        幂等键：<code>${escapeHtml(r.idempotency_key)}</code><br />
+        详情：${escapeHtml(r.message)}
+      `;
+    }
+
+    init();
+  </script>
+</body>
+</html>

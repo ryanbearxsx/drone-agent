@@ -155,6 +155,17 @@ def reconcile_intent_with_facts(
             f"顾客按「超时催送」进线，但订单系统核实当前已处于「{order.status}」，检索意图复核为「取消与退款」",
         )
 
+    has_notify_delay = any(
+        ("通知通道" in ev.detail) or ("通知" in ev.detail and "延迟" in ev.detail)
+        for ev in snapshot.events
+    )
+    if initial_intent == "未收到餐" and order.status == "已入柜" and not order.pickup_time and has_notify_delay:
+        return (
+            "超时催送",
+            True,
+            "顾客按「未收到餐」进线，但系统核实餐品已准时入柜、仅系平台取餐通知通道延迟下发，检索意图复核为「超时催送」",
+        )
+
     return initial_intent, False, ""
 
 

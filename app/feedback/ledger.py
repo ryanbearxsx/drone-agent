@@ -209,6 +209,37 @@ class FeedbackLedgerStore:
                 ),
             )
 
+            # 5. 阶段 C 闭环回流：坐席选择「修改」或「否决」时，自动入 5 类分歧台账待周度复盘
+            if confirm.decision in ("MODIFY", "REJECT"):
+                div_type = "表达错"
+                if "意图" in confirm.reason:
+                    div_type = "意图错"
+                elif "事实" in confirm.reason or "轨迹" in confirm.reason:
+                    div_type = "事实错"
+                elif "规则" in confirm.reason or "口径" in confirm.reason:
+                    div_type = "规则错"
+                elif "召回" in confirm.reason or "检索" in confirm.reason:
+                    div_type = "检索错"
+                conn.execute(
+                    """
+                    INSERT INTO divergence_ledger (
+                        case_id, order_id, expected_summary, actual_summary,
+                        divergence_type, owner_module, recorder, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        confirm.case_id,
+                        confirm.order_id,
+                        f"坐席({confirm.decision}): {final_action} 退款{final_refund/100:.0f}元 发券{final_coupon/100:.0f}元 | 理由={confirm.reason}",
+                        f"Agent建议: {adjudication.recommended_action} 退款{adjudication.refund_amount_fen/100:.0f}元 发券{adjudication.coupon_amount_fen/100:.0f}元",
+                        div_type,
+                        DIVERGENCE_MODULE_MAP[div_type],
+                        confirm.seat_id,
+                        "待处理",
+                        now_iso,
+                    ),
+                )
+
         return ExecutionReceipt(
             idempotency_key=idem_key,
             case_id=confirm.case_id,
