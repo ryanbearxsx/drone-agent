@@ -1,0 +1,60 @@
+{
+  "embedding_mode": "remote:BAAI/bge-m3",
+  "rerank_model": "BAAI/bge-reranker-v2-m3",
+  "rerank_avg_ms": 325.5,
+  "ablation_100": [
+    {
+      "config": "A. 纯向量 Top 5（无R1/无BM25/无must_include）",
+      "primary_recall": "88/100 (88.0%)",
+      "full_recall": "82/100 (82.0%)",
+      "multi_rule_recall": "2/8 (25.0%)",
+      "avg_ms": 13.13
+    },
+    {
+      "config": "B. BM25 + 向量 RRF（无R1/无must_include）",
+      "primary_recall": "97/100 (97.0%)",
+      "full_recall": "93/100 (93.0%)",
+      "multi_rule_recall": "3/8 (37.5%)",
+      "avg_ms": 4.18
+    },
+    {
+      "config": "C. 四路召回（关闭 must_include 关联保护）",
+      "primary_recall": "100/100 (100.0%)",
+      "full_recall": "100/100 (100.0%)",
+      "multi_rule_recall": "8/8 (100.0%)",
+      "avg_ms": 4.6
+    },
+    {
+      "config": "D. 完整生产四路（R1 + BM25 + 向量 + must_include）",
+      "primary_recall": "100/100 (100.0%)",
+      "full_recall": "99/100 (99.0%)",
+      "multi_rule_recall": "7/8 (87.5%)",
+      "avg_ms": 3.92
+    }
+  ],
+  "rerank_threshold_sensitivity_24": [
+    {
+      "threshold": 0.2,
+      "no_protect_full_recall": "24/24 (100.0%)",
+      "with_protect_full_recall": "24/24 (100.0%)",
+      "avg_aux_noise_kept": 2.0,
+      "killed_without_protect": []
+    },
+    {
+      "threshold": 0.35,
+      "no_protect_full_recall": "24/24 (100.0%)",
+      "with_protect_full_recall": "24/24 (100.0%)",
+      "avg_aux_noise_kept": 2.0,
+      "killed_without_protect": []
+    },
+    {
+      "threshold": 0.5,
+      "no_protect_full_recall": "23/24 (95.8%)",
+      "with_protect_full_recall": "24/24 (100.0%)",
+      "avg_aux_noise_kept": 2.0,
+      "killed_without_protect": [
+        "Q088:COMP-TIMEOUT-001(0.352)"
+      ]
+    }
+  ]
+}

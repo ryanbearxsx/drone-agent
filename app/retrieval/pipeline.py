@@ -255,10 +255,33 @@ def match_rule_condition(
 
 
 class RetrievalPipeline:
-    """B-④ 四路并行召回 + RRF 融合 + 真重排 + 配额组装流水线。"""
+    """B-④ 四路并行召回 + RRF 融合 + 真重排 + 配额组装流水线（带版本快照缓存与连接池复用）。"""
 
     def __init__(self, store: SQLiteKBStore) -> None:
         self.store = store
+        # 按 kb_version 缓存不可变快照，切指针/回滚时天然零脏读、免重复 JSON 解析
+        self._version_cache: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
+        self._rerank_client: Optional[httpx.AsyncClient] = None
+
+    def _get_rerank_client(self) -> httpx.AsyncClient:
+        if self._rerank_client is None or self._rerank_client.is_closed:
+            self._rerank_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=60, max_keepalive_connections=20),
+            )
+        return self._rerank_client
+
+    def _get_version_snapshot(
+        self, kb_version: str
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        cached = self._version_cache.get(kb_version)
+        if cached is not None:
+            return cached
+        all_rules = self.store.list_active_rules(kb_version)
+        all_chunks = self.store.list_active_chunks(kb_version)
+        chunk_by_rule_id = {c["rule_id"]: c for c in all_chunks if c["rule_id"]}
+        snap = (all_rules, all_chunks, chunk_by_rule_id)
+        self._version_cache[kb_version] = snap
+        return snap
 
     def _build_keyword_query(
         self,
@@ -304,10 +327,10 @@ class RetrievalPipeline:
         }
         timeout_sec = max(timeout_ms / 1000.0, 0.001)
         try:
-            async with httpx.AsyncClient(timeout=timeout_sec) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                results = resp.json().get("results", [])
+            client = self._get_rerank_client()
+            resp = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
+            resp.raise_for_status()
+            results = resp.json().get("results", [])
             scores = [0.0] * len(candidates)
             for item in results:
                 idx = int(item["index"])
@@ -327,8 +350,13 @@ class RetrievalPipeline:
         use_remote_models: bool,
         rerank_timeout_ms: int,
         retrieval_timeout_sec: float,
+        enable_r1: bool = True,
+        enable_bm25: bool = True,
+        enable_must_include: bool = True,
+        enable_rerank: bool = True,
+        rerank_min_score: Optional[float] = None,
     ) -> tuple[RetrievalResult, list[str]]:
-        """执行单轮四路召回 + RRF + 重排 + 组装，同时返回被丢弃的冲突案例 ID 列表（供调试与测试验收）。"""
+        """执行单轮四路召回 + RRF + 重排 + 组装（支持消融实验开关控制）。"""
         t0 = time.perf_counter()
         degraded = False
         dropped_conflict_cases: list[str] = []
@@ -338,9 +366,7 @@ class RetrievalPipeline:
         city = order.city
         eff_intent = evidence.effective_intent
 
-        all_rules = self.store.list_active_rules(kb_version)
-        all_chunks = self.store.list_active_chunks(kb_version)
-        chunk_by_rule_id = {c["rule_id"]: c for c in all_chunks if c["rule_id"]}
+        all_rules, all_chunks, chunk_by_rule_id = self._get_version_snapshot(kb_version)
 
         # 前置过滤：按城市过滤可用文本块
         city_chunks = [c for c in all_chunks if c["city"] in (city, "ALL")]
@@ -351,19 +377,37 @@ class RetrievalPipeline:
 
         # --- 四路并行任务 ---
         async def run_r1() -> list[tuple[dict[str, Any], str]]:
+            if not enable_r1:
+                return []
             hits: list[tuple[dict[str, Any], str]] = []
             for r in all_rules:
                 ok, reason = match_rule_condition(r, evidence.snapshot, eff_intent)
                 if ok and r["rule_id"] in chunk_by_rule_id:
                     hits.append((chunk_by_rule_id[r["rule_id"]], reason))
-            return hits[:10]  # 超过 10 条按 priority 截断（all_rules 已按 priority 升序）
+            return hits[:10]
 
         async def run_r2() -> list[tuple[dict[str, Any], float]]:
+            if not enable_bm25:
+                return []
             rule_chunks = [c for c in city_chunks if c["content_type"] == "rule" and c["authority"] == "A"]
             return bm25_rank(q_kw, rule_chunks)[:20]
 
         async def run_r3_r4() -> tuple[list[tuple[dict[str, Any], float]], list[tuple[dict[str, Any], float]]]:
             q_vec = await self._embed_query(query_text, use_remote=use_remote_models)
+            # 消融模式（纯向量基线）：当 R1 与 BM25 均关闭时，让向量通道也去捞 A 级规则块
+            if not enable_r1 and not enable_bm25:
+                rule_vec_scored = sorted(
+                    [
+                        (c, cosine_similarity(q_vec, c["embedding"]))
+                        for c in city_chunks
+                        if c["content_type"] == "rule" and c["authority"] == "A"
+                    ],
+                    key=lambda x: x[1],
+                    reverse=True,
+                )[:10]
+            else:
+                rule_vec_scored = []
+
             aux_chunks = [
                 c for c in city_chunks
                 if c["content_type"] in ("sop", "faq", "script") and c["intent"] in (eff_intent, "ALL")
@@ -384,7 +428,7 @@ class RetrievalPipeline:
                 key=lambda x: x[1],
                 reverse=True,
             )[:10]
-            return (sop_scored + faq_scored), case_scored
+            return (rule_vec_scored + sop_scored + faq_scored), case_scored
 
         # 整体召回超时保护（默认 1.2s / 公网可调）
         r1_hits: list[tuple[dict[str, Any], str]] = []
@@ -425,20 +469,21 @@ class RetrievalPipeline:
                 "hit_reason": reason,
             }
 
-        # 自动带回 must_include 绑定例外 / 关联规则（零硬编码）
-        for chunk, _ in r1_hits:
-            for linked_rid in chunk.get("must_include", []):
-                if linked_rid in chunk_by_rule_id and linked_rid not in locked_rule_ids:
-                    l_chunk = chunk_by_rule_id[linked_rid]
-                    l_cid = l_chunk["chunk_id"]
-                    if l_cid not in candidate_map:
-                        candidate_map[l_cid] = {
-                            "chunk": l_chunk,
-                            "source_channel": "MUST_INCLUDE",
-                            "locked": True,
-                            "rrf_score": 0.95,
-                            "hit_reason": f"由 {chunk['rule_id']} 的 must_include 自动带回关联例外",
-                        }
+        # 自动带回 must_include 绑定例外 / 关联规则（受消融开关控制）
+        if enable_must_include:
+            for chunk, _ in r1_hits:
+                for linked_rid in chunk.get("must_include", []):
+                    if linked_rid in chunk_by_rule_id and linked_rid not in locked_rule_ids:
+                        l_chunk = chunk_by_rule_id[linked_rid]
+                        l_cid = l_chunk["chunk_id"]
+                        if l_cid not in candidate_map:
+                            candidate_map[l_cid] = {
+                                "chunk": l_chunk,
+                                "source_channel": "MUST_INCLUDE",
+                                "locked": True,
+                                "rrf_score": 0.95,
+                                "hit_reason": f"由 {chunk['rule_id']} 的 must_include 自动带回关联例外",
+                            }
 
         # --- R2 / R3 / R4 做 RRF 融合（score = sum(1 / (60 + rank))）并过滤冲突案例 ---
         rrf_k = 60
@@ -475,7 +520,7 @@ class RetrievalPipeline:
         all_candidates = list(candidate_map.values()) + rrf_top20
 
         # --- 重排（bge-reranker-v2-m3，R1 锁定规则免淘汰）---
-        if use_remote_models and all_candidates:
+        if use_remote_models and enable_rerank and all_candidates:
             scores, rerank_timed_out = await self._call_remote_rerank(
                 query_text=query_text,
                 candidates=all_candidates,
@@ -489,15 +534,15 @@ class RetrievalPipeline:
                 for item, sc in zip(all_candidates, scores):
                     item["rerank_score"] = round(max(0.0, min(sc, 1.0)), 4)
         else:
-            # 离线快速模式：将 RRF/锁定分映射到 [0.4, 0.98] 便于排序验证
+            # 离线/关闭重排模式：将 RRF/锁定分映射到 [0.4, 0.98] 便于排序验证
             for item in all_candidates:
                 if item["locked"]:
                     item["rerank_score"] = 0.95 if item["source_channel"] == "R1_RULE_MATCH" else 0.85
                 else:
                     item["rerank_score"] = round(min(0.36 + item["rrf_score"] * 12.0, 0.84), 4)
 
-        # 过滤低分噪声（< 0.35 淘汰，但 R1 / MUST_INCLUDE 豁免淘汰！）
-        min_score = settings.rerank_min_score
+        # 过滤低分噪声（< min_score 淘汰，但 R1 / MUST_INCLUDE 豁免淘汰！）
+        min_score = settings.rerank_min_score if rerank_min_score is None else rerank_min_score
         filtered = [
             item for item in all_candidates
             if item["locked"] or item["rerank_score"] >= min_score
@@ -560,9 +605,14 @@ class RetrievalPipeline:
         rerank_timeout_ms: Optional[int] = None,
         retrieval_timeout_sec: Optional[float] = None,
         max_rounds: int = 3,
+        enable_r1: bool = True,
+        enable_bm25: bool = True,
+        enable_must_include: bool = True,
+        enable_rerank: bool = True,
+        rerank_min_score: Optional[float] = None,
     ) -> tuple[RetrievalResult, list[str]]:
         """
-        对外主入口：支持最多 3 轮改写召回；
+        对外主入口：支持最多 3 轮改写召回与消融参数开关；
         3 轮仍无 A 级正式规则时返回 has_applicable_rule=False（交 Step 5 合法转人工）。
         """
         kb_version = self.store.get_active_version()
@@ -580,6 +630,11 @@ class RetrievalPipeline:
                 use_remote_models=use_remote_models,
                 rerank_timeout_ms=r_timeout_ms,
                 retrieval_timeout_sec=t_timeout_sec,
+                enable_r1=enable_r1,
+                enable_bm25=enable_bm25,
+                enable_must_include=enable_must_include,
+                enable_rerank=enable_rerank,
+                rerank_min_score=rerank_min_score,
             )
             last_result = res
             last_dropped = dropped

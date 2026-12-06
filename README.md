@@ -62,6 +62,25 @@ python coding/tests/test_step5_agent.py
 python coding/tests/test_step6_web.py
 ```
 
+## 生产级强化与压测报告（E1–E6）
+
+完整量化实验与压测汇总见 [`benchmarks/BENCHMARK_SUMMARY.md`](benchmarks/BENCHMARK_SUMMARY.md)：
+
+- **全量 105 题真模型评测（E1）**：综合裁定一致率 **97/105 (92.4%)**、金额精确率 **93.3%**、冲突检出 **14/14 (100%)**、单均估算成本 **0.65 分/单**；
+- **100 题 RAG 消融与重排阈值（E2）**：相比纯向量 Top 5，主规则召回率 **88.0% → 100.0%**，全规则召回率 **82.0% → 99.0%**；
+- **防幻觉硬校验消融（E3）**：纯本地 0.1ms 硬校验将漏放违规/算错率从 **6.7% 压降至 0.0%**；
+- **时延优化与故障演练（E4）**：高置信意图快速通道将意图耗时压降 **84.0%**（P95 降 **23.1%**），主模 503 自动切 `DeepSeek-V3`、超时 0 切备安全转人工、重排超时降级全部通过；
+- **并发、幂等竞态与热回滚（E5）**：三层并发取证提速 **3.0x**、50 并发同幂等键 **1 次执行 / 49 次拦截 / 0 资损**、30 并发读期间热回滚 **P50=8.84ms 且 0 脏读**；
+- **万级规模外推（E6）**：实测 **1,000 条 Chunk** 为本地扫描性能拐点（P95=360ms），已预留 `PostgreSQL + pgvector HNSW` 切换接口。
+
+```powershell
+# 复现压测与消融实验
+python coding/benchmarks/bench_e2_rag_ablation.py
+python coding/benchmarks/bench_e3_e4_ablation_and_faults.py
+python coding/benchmarks/bench_e5_concurrency.py
+python coding/benchmarks/bench_e6_scale.py
+```
+
 ## Docker 构建与运行
 
 ```powershell

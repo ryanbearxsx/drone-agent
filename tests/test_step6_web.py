@@ -32,7 +32,7 @@ async def run_tests() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_ledger = FeedbackLedgerStore(db_path=Path(tmpdir) / "test_web_ledger.db")
         main_module.ledger_store = tmp_ledger
-        main_module._LAST_ADJUDICATION_CACHE.clear()
+        main_module.telemetry.reset()
 
         transport = httpx.ASGITransport(app=main_module.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -179,7 +179,7 @@ async def run_tests() -> None:
             )
             assert r_mod.status_code == 200, r_mod.text
 
-            # 6. GET /api/divergences
+            # 6. GET /api/divergences & GET /api/metrics
             r_div = await client.get("/api/divergences")
             assert r_div.status_code == 200
             div_data = r_div.json()
@@ -187,6 +187,15 @@ async def run_tests() -> None:
             print(
                 f"[PASS] 6. GET /api/divergences 返回分歧台账 | total={div_data['total']} | "
                 f"类型={div_data['records'][0]['divergence_type']} | 归属={div_data['records'][0]['owner_module']}"
+            )
+
+            r_met = await client.get("/api/metrics")
+            assert r_met.status_code == 200
+            met = r_met.json()["metrics"]
+            assert met["total_requests"] >= 2
+            print(
+                f"[PASS] 7. GET /api/metrics 返回实时监控指标 | total={met['total_requests']} | "
+                f"P50={met['p50_ms']}ms | 单均成本={met['avg_cost_fen']:.4f}分 | 快速意图命中率={met['fast_intent_hit_rate']*100:.0f}%"
             )
 
     print("\nStep 6 Web API 全部验收通过！")

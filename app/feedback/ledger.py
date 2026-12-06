@@ -42,8 +42,11 @@ class FeedbackLedgerStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
         try:
             yield conn
             conn.commit()
@@ -96,9 +99,55 @@ class FeedbackLedgerStore:
             status           TEXT NOT NULL,
             created_at       TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS adjudication_snapshots (
+            case_id           TEXT PRIMARY KEY,
+            order_id          TEXT NOT NULL,
+            trace_id          TEXT NOT NULL,
+            kb_version        TEXT NOT NULL,
+            adjudication_json TEXT NOT NULL,
+            created_at        TEXT NOT NULL,
+            updated_at        TEXT NOT NULL
+        );
         """
         with self._connect() as conn:
             conn.executescript(ddl)
+
+    def save_adjudication_snapshot(
+        self,
+        case_id: str,
+        adjudication: AdjudicationResult,
+        trace_id: str = "",
+        kb_version: str = "",
+    ) -> None:
+        """持久化最近一次裁定快照（取代进程内内存字典，服务重启或多进程不丢状态）。"""
+        now_iso = datetime.now(TZ).isoformat()
+        payload_json = adjudication.model_dump_json()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO adjudication_snapshots (
+                    case_id, order_id, trace_id, kb_version, adjudication_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(case_id) DO UPDATE SET
+                    order_id = excluded.order_id,
+                    trace_id = excluded.trace_id,
+                    kb_version = excluded.kb_version,
+                    adjudication_json = excluded.adjudication_json,
+                    updated_at = excluded.updated_at
+                """,
+                (case_id, adjudication.order_id, trace_id, kb_version, payload_json, now_iso, now_iso),
+            )
+
+    def get_adjudication_snapshot(self, case_id: str) -> Optional[AdjudicationResult]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT adjudication_json FROM adjudication_snapshots WHERE case_id = ?",
+                (case_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return AdjudicationResult.model_validate_json(row["adjudication_json"])
 
     def confirm_and_execute(
         self,
@@ -165,12 +214,34 @@ class FeedbackLedgerStore:
                 ),
             )
 
-            # 3. 幂等校验：如已执行过同键，拦截重复提交不重复发券/退款
-            existing = conn.execute(
-                "SELECT * FROM execution_receipts WHERE idempotency_key = ?",
-                (idem_key,),
-            ).fetchone()
-            if existing:
+            # 3. 原子幂等写入（INSERT OR IGNORE 配合 PRIMARY KEY 唯一约束，彻底杜绝高并发竞态重复发券！）
+            if confirm.decision == "REJECT":
+                msg = f"坐席 {confirm.seat_id} 已否决建议（理由：{confirm.reason}），工单已转人工处理"
+            else:
+                mode_tag = "[DRY-RUN模拟]" if dry_run else "[生产执行]"
+                msg = (
+                    f"{mode_tag} 已以坐席 {confirm.seat_id} 身份执行 {final_action}："
+                    f"退款 {final_refund/100:.2f} 元、发券 {final_coupon/100:.2f} 元（参数核对一致）"
+                )
+
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO execution_receipts (
+                    idempotency_key, case_id, order_id, seat_id, action_code,
+                    refund_amount_fen, coupon_amount_fen, dry_run, accepted, message, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    idem_key, confirm.case_id, confirm.order_id, confirm.seat_id,
+                    final_action, final_refund, final_coupon,
+                    1 if dry_run else 0, 1, msg, now_iso,
+                ),
+            )
+            if cur.rowcount == 0:
+                existing = conn.execute(
+                    "SELECT * FROM execution_receipts WHERE idempotency_key = ?",
+                    (idem_key,),
+                ).fetchone()
                 return ExecutionReceipt(
                     idempotency_key=idem_key,
                     case_id=existing["case_id"],
@@ -184,30 +255,6 @@ class FeedbackLedgerStore:
                     duplicate_blocked=True,
                     message=f"命中幂等键 {idem_key}，已拦截重复提交（原回执：{existing['message']}）",
                 )
-
-            # 4. 首次执行（Demo 期走 dry-run 模拟回执并比对参数）
-            if confirm.decision == "REJECT":
-                msg = f"坐席 {confirm.seat_id} 已否决建议（理由：{confirm.reason}），工单已转人工处理"
-            else:
-                mode_tag = "[DRY-RUN模拟]" if dry_run else "[生产执行]"
-                msg = (
-                    f"{mode_tag} 已以坐席 {confirm.seat_id} 身份执行 {final_action}："
-                    f"退款 {final_refund/100:.2f} 元、发券 {final_coupon/100:.2f} 元（参数核对一致）"
-                )
-
-            conn.execute(
-                """
-                INSERT INTO execution_receipts (
-                    idempotency_key, case_id, order_id, seat_id, action_code,
-                    refund_amount_fen, coupon_amount_fen, dry_run, accepted, message, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    idem_key, confirm.case_id, confirm.order_id, confirm.seat_id,
-                    final_action, final_refund, final_coupon,
-                    1 if dry_run else 0, 1, msg, now_iso,
-                ),
-            )
 
             # 5. 阶段 C 闭环回流：坐席选择「修改」或「否决」时，自动入 5 类分歧台账待周度复盘
             if confirm.decision in ("MODIFY", "REJECT"):

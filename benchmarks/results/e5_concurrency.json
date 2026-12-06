@@ -1,0 +1,93 @@
+{
+  "e5_a_fact_concurrency": {
+    "simulated_rpc_delay_ms": 120,
+    "serial_6_calls_ms": 747.8,
+    "tiered_concurrent_ms": 249.4,
+    "speedup_ratio": 3.0,
+    "total_tool_calls": 6,
+    "single_tool_timeout_budget_ms": 500,
+    "timeout_drill_elapsed_ms": 514.7,
+    "timed_out_tools": [
+      "cabinet_system"
+    ],
+    "degraded_gaps": [
+      "cabinet_system_data"
+    ]
+  },
+  "e5_b_http_load": {
+    "load_levels": [
+      {
+        "concurrency": 10,
+        "total_requests": 20,
+        "wall_sec": 1.945,
+        "qps": 10.3,
+        "p50_ms": 572.82,
+        "p95_ms": 1346.22,
+        "p99_ms": 1365.09,
+        "success_rate": "20/20 (100.0%)",
+        "errors": 0
+      },
+      {
+        "concurrency": 30,
+        "total_requests": 60,
+        "wall_sec": 3.142,
+        "qps": 19.1,
+        "p50_ms": 1219.51,
+        "p95_ms": 1561.51,
+        "p99_ms": 1638.64,
+        "success_rate": "60/60 (100.0%)",
+        "errors": 0
+      },
+      {
+        "concurrency": 50,
+        "total_requests": 100,
+        "wall_sec": 4.315,
+        "qps": 23.2,
+        "p50_ms": 1567.25,
+        "p95_ms": 2112.99,
+        "p99_ms": 2148.44,
+        "success_rate": "100/100 (100.0%)",
+        "errors": 0
+      },
+      {
+        "concurrency": 100,
+        "total_requests": 200,
+        "wall_sec": 7.22,
+        "qps": 27.7,
+        "p50_ms": 2758.42,
+        "p95_ms": 3734.86,
+        "p99_ms": 3872.76,
+        "success_rate": "200/200 (100.0%)",
+        "errors": 0
+      }
+    ],
+    "overload_guard": {
+      "limit": 4,
+      "burst": 12,
+      "http_200": 4,
+      "http_429_rejected": 8
+    }
+  },
+  "e5_c_idempotency_race": {
+    "concurrent_clicks": 50,
+    "http_200": 50,
+    "executed_once": 1,
+    "duplicate_blocked": 49,
+    "db_receipt_rows": 1,
+    "audit_log_rows": 50,
+    "elapsed_ms": 924.9
+  },
+  "e5_d_hot_rollback": {
+    "concurrent_readers": 30,
+    "total_reads_during_switches": 150,
+    "switch_and_rollback_count": 10,
+    "switch_p50_ms": 8.84,
+    "switch_max_ms": 25.46,
+    "seen_versions_distribution": {
+      "v1.0.0": 0,
+      "v2.0.0-canary": 150
+    },
+    "read_errors": 0,
+    "dirty_reads": 0
+  }
+}

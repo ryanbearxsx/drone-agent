@@ -162,7 +162,8 @@ async def run_eval(
             print(
                 f"  [{idx:03d}/{len(selected):03d}] [{tag}] {q.case_id} ({q.intent}/{q.case_type}) "
                 f"去向={act.stage_outcome} 金额={act.compensation_amount_fen/100:.0f}元(望{exp.compensation_amount_fen/100:.0f}元) "
-                f"耗时={out.total_elapsed_ms:.0f}ms"
+                f"耗时={out.total_elapsed_ms:.0f}ms",
+                flush=True,
             )
             return {
                 "case_id": q.case_id,
@@ -178,7 +179,12 @@ async def run_eval(
                 "conflict_ok": conflict_ok,
                 "retried": out.retried_validation,
                 "degraded_to_human": out.degraded_to_human,
+                "fast_intent_hit": out.fast_intent_hit,
                 "elapsed_ms": out.total_elapsed_ms,
+                "stage_timings_ms": out.stage_timings_ms,
+                "prompt_tokens": out.prompt_tokens,
+                "completion_tokens": out.completion_tokens,
+                "estimated_cost_cny": out.estimated_cost_cny,
                 "expected": exp.model_dump(),
                 "actual": act.model_dump(),
                 "divergence": div_info,
@@ -218,7 +224,16 @@ async def run_eval(
     cite_cnt = sum(1 for r in results if r["citation_valid"])
     intent_cnt = sum(1 for r in results if r["intent_ok"])
     retry_cnt = sum(1 for r in results if r["retried"])
+    fast_cnt = sum(1 for r in results if r.get("fast_intent_hit"))
     latencies = [r["elapsed_ms"] for r in results]
+    avg_pt = sum(r.get("prompt_tokens", 0) for r in results) / max(n, 1)
+    avg_ct = sum(r.get("completion_tokens", 0) for r in results) / max(n, 1)
+    avg_cost_fen = sum(r.get("estimated_cost_cny", 0.0) for r in results) / max(n, 1) * 100.0
+    stage_acc: dict[str, list[float]] = defaultdict(list)
+    for r in results:
+        for sk, sv in (r.get("stage_timings_ms") or {}).items():
+            stage_acc[sk].append(sv)
+    stage_summary = " ｜ ".join(f"{k}={sum(v)/len(v):.0f}ms" for k, v in stage_acc.items())
 
     conflict_cases = [r for r in results if r["case_type"] == "冲突"]
     conflict_hit = sum(1 for r in conflict_cases if r["conflict_ok"])
@@ -249,7 +264,11 @@ async def run_eval(
         f"| 一级意图识别准确率 | {intent_cnt}/{n} = {intent_cnt/n*100:.1f}% | ≥ 90% | {'✅' if intent_cnt/n >= 0.90 else '⚠️'} |",
         f"| 冲突检出率 | {conflict_hit}/{len(conflict_cases)} | 100% | {'✅' if conflict_hit == len(conflict_cases) else '⚠️'} |",
         f"| 第 ⑥ 步校验触发重试率 | {retry_cnt}/{n} = {retry_cnt/n*100:.1f}% | 观察项 | — |",
-        f"| 端到端时延 P50 / P95（公网 API） | {percentile(latencies, 0.50):.0f}ms / {percentile(latencies, 0.95):.0f}ms | 内网 ≤ 10,000ms | — |",
+        f"| 快速意图通道命中率 | {fast_cnt}/{n} = {fast_cnt/n*100:.1f}% | 时延优化项 | — |",
+        f"| 端到端时延 P50 / P95 / P99（公网 API） | {percentile(latencies, 0.50):.0f}ms / {percentile(latencies, 0.95):.0f}ms / {percentile(latencies, 0.99):.0f}ms | 内网 ≤ 10,000ms | — |",
+        f"| 单均 Token 与估算成本 | 输入 {avg_pt:.0f} / 输出 {avg_ct:.0f} tok（约 {avg_cost_fen:.3f} 分/单） | 成本核算 | — |",
+        "",
+        f"- **各阶段均耗时拆解**：{stage_summary}",
         "",
         "## 二、按一级意图拆分明细（防头部掩盖长尾）",
         "",

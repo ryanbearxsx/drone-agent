@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from app.agent.fast_intent import try_fast_classify_intent
 from app.agent.llm_gateway import LLMGateway, LLMGatewayError, LLMTimeoutError
 from app.agent.prompts import (
     ADJUDICATION_SYSTEM_PROMPT,
@@ -20,6 +21,7 @@ from app.agent.prompts import (
 from app.agent.validator import validate_adjudication_output
 from app.config import settings
 from app.kb.store_sqlite import SQLiteKBStore
+from app.observability import estimate_cost_cny, generate_trace_id
 from app.retrieval.pipeline import RetrievalPipeline
 from app.schemas import (
     AdjudicationResult,
@@ -48,6 +50,8 @@ class AgentRunOutput:
     evidence: EvidenceBundle
     retrieval: Optional[RetrievalResult]
     intent_confidence: float
+    trace_id: str = ""
+    fast_intent_hit: bool = False
     retried_validation: bool = False
     validation_errors_history: list[list[str]] = field(default_factory=list)
     degraded_to_human: bool = False
@@ -59,6 +63,7 @@ class AgentRunOutput:
     kb_version: str = ""
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    estimated_cost_cny: float = 0.0
 
 
 def _build_entry_reject_adjudication(case_id: str, order_id: str, reason: Optional[str]) -> AdjudicationResult:
@@ -168,15 +173,21 @@ class CockpitAgentOrchestrator:
         retrieval_timeout_sec: Optional[float] = None,
         e2e_timeout_sec: Optional[float] = None,
         mock_llm_responses: Optional[list[dict[str, Any]]] = None,
+        enable_fast_intent: Optional[bool] = None,
+        skip_validation: bool = False,
+        fault_mode: Optional[str] = None,
     ) -> AgentRunOutput:
         """
         执行一次完整的坐席副驾裁定建议流程（B-① 到 B-⑥）。
-        参数 mock_llm_responses 专供单元测试注入模拟幻觉/算错响应，验证第 ⑥ 步拦截与重试机制。
+        支持快速意图通道开关（enable_fast_intent）、消融校验开关（skip_validation）与故障注入（fault_mode）。
         """
         t_total = time.perf_counter()
+        trace_id = generate_trace_id()
         timings: dict[str, float] = {}
         total_pt = 0
         total_ct = 0
+        fast_hit = False
+        use_fast = settings.enable_fast_intent if enable_fast_intent is None else enable_fast_intent
         llm_t = llm_timeout_sec if llm_timeout_sec is not None else settings.llm_timeout_seconds
         e2e_t = e2e_timeout_sec if e2e_timeout_sec is not None else settings.end_to_end_timeout_seconds
         kb_ver = self.store.get_active_version()
@@ -193,36 +204,47 @@ class CockpitAgentOrchestrator:
                 evidence=ev,
                 retrieval=None,
                 intent_confidence=1.0,
+                trace_id=trace_id,
+                fast_intent_hit=False,
                 stage_timings_ms=timings,
                 total_elapsed_ms=round((time.perf_counter() - t_total) * 1000, 2),
                 kb_version=kb_ver,
+                estimated_cost_cny=0.0,
             )
 
-        # ---------------- B-② 意图识别 ----------------
+        # ---------------- B-② 意图识别（高置信快速通道优先，模糊/冲突走 Qwen2.5-32B）----------------
         t0 = time.perf_counter()
         sec_intents: list[IntentType] = []
         if override_intent is not None:
             initial_intent: IntentType = override_intent
             intent_conf = 1.0
         else:
-            try:
-                initial_intent, intent_conf, sec_intents, pt, ct = await self._classify_intent(request, llm_t)
-                total_pt += pt
-                total_ct += ct
-            except (LLMTimeoutError, LLMGatewayError) as exc:
-                ev = await self.fulfillment.gather_evidence(request, initial_intent="其他 / 无法归类", case_id=case_id)
-                fb = _build_transfer_human_fallback(case_id, request.order_id.strip(), "其他 / 无法归类", str(exc), ev)
-                timings["intent_ms"] = round((time.perf_counter() - t0) * 1000, 2)
-                return AgentRunOutput(
-                    adjudication=fb,
-                    evidence=ev,
-                    retrieval=None,
-                    intent_confidence=0.0,
-                    degraded_to_human=True,
-                    stage_timings_ms=timings,
-                    total_elapsed_ms=round((time.perf_counter() - t_total) * 1000, 2),
-                    kb_version=kb_ver,
-                )
+            fast_res = try_fast_classify_intent(request) if use_fast else None
+            if fast_res is not None:
+                initial_intent, intent_conf, sec_intents = fast_res
+                fast_hit = True
+            else:
+                try:
+                    initial_intent, intent_conf, sec_intents, pt, ct = await self._classify_intent(request, llm_t)
+                    total_pt += pt
+                    total_ct += ct
+                except (LLMTimeoutError, LLMGatewayError) as exc:
+                    ev = await self.fulfillment.gather_evidence(request, initial_intent="其他 / 无法归类", case_id=case_id)
+                    fb = _build_transfer_human_fallback(case_id, request.order_id.strip(), "其他 / 无法归类", str(exc), ev)
+                    timings["intent_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                    return AgentRunOutput(
+                        adjudication=fb,
+                        evidence=ev,
+                        retrieval=None,
+                        intent_confidence=0.0,
+                        trace_id=trace_id,
+                        fast_intent_hit=False,
+                        degraded_to_human=True,
+                        stage_timings_ms=timings,
+                        total_elapsed_ms=round((time.perf_counter() - t_total) * 1000, 2),
+                        kb_version=kb_ver,
+                        estimated_cost_cny=estimate_cost_cny(settings.llm_model, total_pt, total_ct),
+                    )
         timings["intent_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
         # ---------------- B-③ 三层并发取证 + 事实复核意图 ----------------
@@ -260,25 +282,32 @@ class CockpitAgentOrchestrator:
 
         # ---------------- B-⑤ LLM 裁定 + B-⑥ 引用硬校验（不通过带错重试 1 次）----------------
         t0 = time.perf_counter()
+        llm_accum_ms = 0.0
+        val_accum_ms = 0.0
         retry_errors: Optional[list[str]] = None
         err_history: list[list[str]] = []
         used_backup = False
         model_id = settings.llm_model
         final_adj: Optional[AdjudicationResult] = None
         retried = False
+        max_attempts = 1 if skip_validation else 2
 
-        for attempt in range(2):
+        for attempt in range(max_attempts):
             # 端到端总时延红线检查
             if (time.perf_counter() - t_total) > e2e_t:
                 fb = _build_transfer_human_fallback(
                     case_id, request.order_id.strip(), initial_intent, f"端到端超过 {e2e_t}s 预算降级转人工", evidence
                 )
+                timings["llm_adjudicate_ms"] = round(llm_accum_ms, 2)
+                timings["validate_ms"] = round(val_accum_ms, 2)
                 timings["adjudicate_and_validate_ms"] = round((time.perf_counter() - t0) * 1000, 2)
                 return AgentRunOutput(
                     adjudication=fb,
                     evidence=evidence,
                     retrieval=retrieval,
                     intent_confidence=intent_conf,
+                    trace_id=trace_id,
+                    fast_intent_hit=fast_hit,
                     retried_validation=retried,
                     validation_errors_history=err_history,
                     degraded_to_human=True,
@@ -289,11 +318,13 @@ class CockpitAgentOrchestrator:
                     kb_version=kb_ver,
                     prompt_tokens=total_pt,
                     completion_tokens=total_ct,
+                    estimated_cost_cny=estimate_cost_cny(model_id, total_pt, total_ct),
                 )
 
             if attempt == 1:
                 retried = True
 
+            t_llm = time.perf_counter()
             if mock_llm_responses is not None:
                 raw_json = mock_llm_responses[min(attempt, len(mock_llm_responses) - 1)]
                 model_id = "mock_test_llm"
@@ -312,6 +343,7 @@ class CockpitAgentOrchestrator:
                         temperature=settings.llm_temperature,
                         max_tokens=900,
                         timeout_sec=llm_t,
+                        fault_mode=fault_mode,
                     )
                     raw_json = llm_res.parsed_json
                     model_id = llm_res.model_id
@@ -319,15 +351,20 @@ class CockpitAgentOrchestrator:
                     total_pt += llm_res.prompt_tokens
                     total_ct += llm_res.completion_tokens
                 except (LLMTimeoutError, LLMGatewayError) as exc:
+                    llm_accum_ms += (time.perf_counter() - t_llm) * 1000
                     fb = _build_transfer_human_fallback(
                         case_id, request.order_id.strip(), initial_intent, str(exc), evidence
                     )
+                    timings["llm_adjudicate_ms"] = round(llm_accum_ms, 2)
+                    timings["validate_ms"] = round(val_accum_ms, 2)
                     timings["adjudicate_and_validate_ms"] = round((time.perf_counter() - t0) * 1000, 2)
                     return AgentRunOutput(
                         adjudication=fb,
                         evidence=evidence,
                         retrieval=retrieval,
                         intent_confidence=intent_conf,
+                        trace_id=trace_id,
+                        fast_intent_hit=fast_hit,
                         retried_validation=retried,
                         validation_errors_history=err_history,
                         degraded_to_human=True,
@@ -338,19 +375,34 @@ class CockpitAgentOrchestrator:
                         kb_version=kb_ver,
                         prompt_tokens=total_pt,
                         completion_tokens=total_ct,
+                        estimated_cost_cny=estimate_cost_cny(model_id, total_pt, total_ct),
                     )
+            llm_accum_ms += (time.perf_counter() - t_llm) * 1000
 
-            # 第 ⑥ 步硬校验
-            validated, errs = validate_adjudication_output(
-                raw_json=raw_json,
-                case_id=case_id,
-                order_id=request.order_id.strip(),
-                evidence=evidence,
-                retrieval=retrieval,
-                action_whitelist=self.action_whitelist,
-            )
+            # 第 ⑥ 步硬校验（支持消融实验 skip_validation=True 对比裸模型表现）
+            t_val = time.perf_counter()
+            if skip_validation:
+                try:
+                    payload = dict(raw_json or {})
+                    payload["case_id"] = case_id
+                    payload["order_id"] = request.order_id.strip()
+                    validated = AdjudicationResult.model_validate(payload)
+                    errs = []
+                except Exception as exc:
+                    validated = None
+                    errs = [f"裸模型 JSON 解析失败: {exc}"]
+            else:
+                validated, errs = validate_adjudication_output(
+                    raw_json=raw_json,
+                    case_id=case_id,
+                    order_id=request.order_id.strip(),
+                    evidence=evidence,
+                    retrieval=retrieval,
+                    action_whitelist=self.action_whitelist,
+                )
+            val_accum_ms += (time.perf_counter() - t_val) * 1000
+
             if validated is not None:
-                # 合并 B-② 识别出的次要诉求（如模型未填）
                 if not validated.secondary_intents and sec_intents:
                     validated.secondary_intents = sec_intents
                 final_adj = validated
@@ -358,6 +410,8 @@ class CockpitAgentOrchestrator:
             err_history.append(errs)
             retry_errors = errs
 
+        timings["llm_adjudicate_ms"] = round(llm_accum_ms, 2)
+        timings["validate_ms"] = round(val_accum_ms, 2)
         timings["adjudicate_and_validate_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
         # 重试一次仍不通过 -> 强制安全降级转人工（绝不把幻觉放给坐席）
@@ -369,7 +423,9 @@ class CockpitAgentOrchestrator:
                 evidence=evidence,
                 retrieval=retrieval,
                 intent_confidence=intent_conf,
-                retried_validation=True,
+                trace_id=trace_id,
+                fast_intent_hit=fast_hit,
+                retried_validation=retried,
                 validation_errors_history=err_history,
                 degraded_to_human=True,
                 stage_timings_ms=timings,
@@ -379,6 +435,7 @@ class CockpitAgentOrchestrator:
                 kb_version=kb_ver,
                 prompt_tokens=total_pt,
                 completion_tokens=total_ct,
+                estimated_cost_cny=estimate_cost_cny(model_id, total_pt, total_ct),
             )
 
         return AgentRunOutput(
@@ -386,6 +443,8 @@ class CockpitAgentOrchestrator:
             evidence=evidence,
             retrieval=retrieval,
             intent_confidence=intent_conf,
+            trace_id=trace_id,
+            fast_intent_hit=fast_hit,
             retried_validation=retried,
             validation_errors_history=err_history,
             degraded_to_human=False,
@@ -396,4 +455,5 @@ class CockpitAgentOrchestrator:
             kb_version=kb_ver,
             prompt_tokens=total_pt,
             completion_tokens=total_ct,
+            estimated_cost_cny=estimate_cost_cny(model_id, total_pt, total_ct),
         )

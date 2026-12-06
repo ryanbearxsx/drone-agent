@@ -56,11 +56,13 @@ class Settings(BaseSettings):
     rerank_min_score: float = 0.35
     rerank_high_conf_score: float = 0.55
 
-    # 7. 全链路时延硬预算（端到端 <= 10 秒）
+    # 7. 全链路时延硬预算（端到端 <= 10 秒）与生产护栏
     fact_single_tool_timeout_seconds: float = 1.5
     fact_total_timeout_seconds: float = 3.0
     retrieval_timeout_seconds: float = 1.2
     end_to_end_timeout_seconds: float = 10.0
+    max_inflight_requests: int = 64
+    enable_fast_intent: bool = True
 
     def resolve_path(self, raw_path: str) -> Path:
         """把配置里的相对路径转成基于 coding/ 目录的绝对路径。"""

@@ -166,6 +166,26 @@ def reconcile_intent_with_facts(
             "顾客按「未收到餐」进线，但系统核实餐品已准时入柜、仅系平台取餐通知通道延迟下发，检索意图复核为「超时催送」",
         )
 
+    # 柜机红外传感器实测格口为空、未实际入柜 -> 复核为「未收到餐」
+    has_empty_slot = any(
+        ("红外传感器检测为空" in ev.detail) or ("未实际入柜" in ev.detail)
+        for ev in snapshot.events
+    )
+    if initial_intent == "取餐柜异常" and has_empty_slot:
+        return (
+            "未收到餐",
+            True,
+            "顾客怀疑柜机异常，但系统核实格口传感器为空、餐品未实际入柜，检索意图复核为「未收到餐」",
+        )
+
+    # 订单已处于已取消且取消原因为停飞/超时免责/备餐扣费 -> 复核为「取消与退款」
+    if initial_intent == "赔付与费用争议" and order.status == "已取消" and order.cancel_reason:
+        return (
+            "取消与退款",
+            True,
+            f"订单已取消（原因：{order.cancel_reason}），检索意图复核为「取消与退款」",
+        )
+
     return initial_intent, False, ""
 
 

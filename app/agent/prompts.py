@@ -15,7 +15,7 @@ from typing import Any, Optional
 from app.schemas import CockpitRequest, RetrievalResult
 from app.tools.mock_fulfillment import EvidenceBundle
 
-PROMPT_VERSION = "v1.1.0"
+PROMPT_VERSION = "v1.2.0"
 
 INTENT_SYSTEM_PROMPT = """你是美团无人机外卖座舱客服的「一级意图识别模块」。
 你只回答一个问题：顾客这次进线最核心要解决什么？
@@ -64,6 +64,8 @@ ADJUDICATION_SYSTEM_PROMPT = """你是美团无人机外卖一线客服坐席的
 3. **动作白名单与 200 元硬上限**：
    - `recommended_action` 与 `secondary_actions` 只能从给定的动作白名单编码中选；
    - 所有金额单位均为**分（整数）**（如 10 元 = 1000，200 元 = 20000），单笔退款或发券绝不超过 20000 分；
+   - **【防重复计费红线】**事实快照中的 `paid_amount_fen`（订单实付金额）**已经包含**配送费 `delivery_fee_fen`！全额退款时 `refund_amount_fen = min(paid_amount_fen, 20000)`，**严禁**再额外加上 `delivery_fee_fen`！
+   - **【防重复退款红线】**若订单已取消且系统事实表明「已发起原路退款（仅查询到账进度）」「红包已原路退回且剩余有效期≥24小时」「顾客超5分钟已出餐主动取消依规扣除2元备餐损耗费后已退余额」「不可抗力台风/空管停飞取消已原路退款、顾客仅追问为何不赔券」，不得重复退款，主动作选 `ACT-NO-COMP-EXPLAIN` 且所有金额为 `0`！若是平台原因取消导致原券退回时已过期未返账，主动作选 `ACT-REISSUE-COUPON` 仅补发原券面额（`coupon_amount_fen = coupon_amount_fen`，`refund_amount_fen = 0`）！
    - 按比例计算的赔付金额**严格向上取整到整元（整百的整数）**，凡十位/个位非零一律进位到下一整百（例：`3300 × 0.70 = 2310 → 2400 分`，`4300 × 0.70 = 3010 → 3100 分`，绝不可向下舍去或保留十位）；
    - 必须保证 `refund_amount_fen + coupon_amount_fen == compensation_amount_fen`。
 4. **转人工红线（严禁硬编赔付）**：

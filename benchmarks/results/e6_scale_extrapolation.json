@@ -1,0 +1,40 @@
+{
+  "scales": [
+    {
+      "chunk_count": 80,
+      "vector_dim": 1024,
+      "python_scan_p50_ms": 8.36,
+      "python_scan_p95_ms": 11.32,
+      "python_list_mem_mb": 2.81,
+      "float32_pgvector_mem_mb": 0.31,
+      "within_200ms_vector_budget": true
+    },
+    {
+      "chunk_count": 1000,
+      "vector_dim": 1024,
+      "python_scan_p50_ms": 118.15,
+      "python_scan_p95_ms": 359.9,
+      "python_list_mem_mb": 35.16,
+      "float32_pgvector_mem_mb": 3.91,
+      "within_200ms_vector_budget": false
+    },
+    {
+      "chunk_count": 5000,
+      "vector_dim": 1024,
+      "python_scan_p50_ms": 778.19,
+      "python_scan_p95_ms": 1239.55,
+      "python_list_mem_mb": 175.78,
+      "float32_pgvector_mem_mb": 19.53,
+      "within_200ms_vector_budget": false
+    },
+    {
+      "chunk_count": 10000,
+      "vector_dim": 1024,
+      "python_scan_p50_ms": 998.56,
+      "python_scan_p95_ms": 1123.28,
+      "python_list_mem_mb": 351.56,
+      "float32_pgvector_mem_mb": 39.06,
+      "within_200ms_vector_budget": false
+    }
+  ]
+}

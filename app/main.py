@@ -1,15 +1,16 @@
 """
-FastAPI 启动入口：托管座舱双栏演示网页并提供完整在线裁定与坐席确认执行 API。
+FastAPI 启动入口：托管座舱双栏演示网页并提供生产级在线裁定、幂等确认与实时监控指标 API。
 
 启动方式（在项目根目录执行）：
-    "D:\Program Files\Python\Python\python.exe" -m uvicorn app.main:app --app-dir coding --host 127.0.0.1 --port 8000
+    python -m uvicorn app.main:app --app-dir coding --host 127.0.0.1 --port 8000
 启动后浏览器打开：http://127.0.0.1:8000
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException
@@ -21,12 +22,15 @@ from app.config import PROJECT_ROOT, settings
 from app.feedback.ledger import FeedbackLedgerStore
 from app.kb.loader import load_kb_from_disk
 from app.kb.store_sqlite import SQLiteKBStore
-from app.schemas import AdjudicationResult, CockpitRequest, SeatConfirmRequest
+from app.observability import RequestTraceRecord, telemetry
+from app.schemas import CockpitRequest, SeatConfirmRequest
+
+TZ = timezone(timedelta(hours=8))
 
 app = FastAPI(
     title="美团无人机履约智能客服（坐席副驾）",
-    version="1.0.0",
-    description="面向一线座舱客服的 Copilot：16 位订单准入校验 + 三层并发取证 + 四路召回重排 + 引用硬校验 + 幂等执行",
+    version="1.1.0",
+    description="面向一线座舱客服的 Copilot：16 位订单准入校验 + 三层并发取证 + 四路召回重排 + 引用硬校验 + 原子幂等执行 + 全链路监控",
 )
 
 # 初始化核心单例（如果本地 SQLite 还没导库，自动首次导入）
@@ -40,8 +44,8 @@ except RuntimeError:
 orchestrator = CockpitAgentOrchestrator(store=kb_store)
 ledger_store = FeedbackLedgerStore()
 
-# 缓存最近一次每单的裁定结果（供 B-⑧ 坐席确认与 B-⑨ 幂等执行比对）
-_LAST_ADJUDICATION_CACHE: dict[str, AdjudicationResult] = {}
+# 生产级过载保护信号量（防止突发并发打垮下游连接池）
+_INFLIGHT_SEM = asyncio.Semaphore(settings.max_inflight_requests)
 
 STATIC_INDEX = PROJECT_ROOT / "app" / "static" / "index.html"
 
@@ -50,6 +54,7 @@ class AdjudicateApiRequest(BaseModel):
     case_id: str = Field(default="LIVE")
     request: CockpitRequest
     use_remote_retrieval: bool = Field(default=True, description="是否启用云端 BGE-M3 与 bge-reranker")
+    enable_fast_intent: Optional[bool] = Field(default=None, description="是否启用高置信意图快速通道")
     llm_timeout_sec: float = Field(default=15.0, ge=0.1, le=60.0)
     rerank_timeout_ms: int = Field(default=2500, ge=50, le=10000)
     retrieval_timeout_sec: float = Field(default=5.0, ge=0.5, le=20.0)
@@ -72,7 +77,19 @@ def health_check() -> dict[str, Any]:
         "llm_model": settings.llm_model,
         "rerank_model": settings.rerank_model,
         "mock_llm_mode": settings.is_mock_llm_mode,
+        "max_inflight_requests": settings.max_inflight_requests,
+        "enable_fast_intent": settings.enable_fast_intent,
         "action_whitelist": orchestrator.action_whitelist,
+    }
+
+
+@app.get("/api/metrics")
+def get_runtime_metrics() -> dict[str, Any]:
+    """生产级实时可观测性聚合指标（P50/P95/P99、分阶段耗时、降级率、快速意图命中率、单均 Token 与估算成本）。"""
+    return {
+        "ok": True,
+        "kb_version": kb_store.get_active_version(),
+        "metrics": telemetry.summary(),
     }
 
 
@@ -92,20 +109,62 @@ def list_preset_cases() -> dict[str, Any]:
 
 @app.post("/api/adjudicate")
 async def run_adjudicate(body: AdjudicateApiRequest) -> dict[str, Any]:
-    """执行完整 B-① ~ B-⑥ 裁定建议流程，返回裁定卡片、证据快照、可溯源规则原文与耗时明细。"""
-    out = await orchestrator.run_adjudication(
-        request=body.request,
+    """执行完整 B-① ~ B-⑥ 裁定建议流程，持久化裁定快照，并写入结构化 Trace 日志。"""
+    try:
+        await asyncio.wait_for(_INFLIGHT_SEM.acquire(), timeout=0.2)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=f"当前在途请求已达过载护栏上限({settings.max_inflight_requests})，请稍后重试或转人工处理",
+        ) from exc
+
+    try:
+        out = await orchestrator.run_adjudication(
+            request=body.request,
+            case_id=body.case_id,
+            use_remote_retrieval=body.use_remote_retrieval,
+            enable_fast_intent=body.enable_fast_intent,
+            llm_timeout_sec=body.llm_timeout_sec,
+            rerank_timeout_ms=body.rerank_timeout_ms,
+            retrieval_timeout_sec=body.retrieval_timeout_sec,
+            e2e_timeout_sec=body.e2e_timeout_sec,
+        )
+    finally:
+        _INFLIGHT_SEM.release()
+
+    # 持久化裁定快照（取代进程内字典，服务重启或多进程不丢状态）
+    ledger_store.save_adjudication_snapshot(
         case_id=body.case_id,
-        use_remote_retrieval=body.use_remote_retrieval,
-        llm_timeout_sec=body.llm_timeout_sec,
-        rerank_timeout_ms=body.rerank_timeout_ms,
-        retrieval_timeout_sec=body.retrieval_timeout_sec,
-        e2e_timeout_sec=body.e2e_timeout_sec,
+        adjudication=out.adjudication,
+        trace_id=out.trace_id,
+        kb_version=out.kb_version,
     )
-    _LAST_ADJUDICATION_CACHE[body.case_id] = out.adjudication
+
+    # 写入生产级可观测性 Trace
+    telemetry.record(
+        RequestTraceRecord(
+            trace_id=out.trace_id,
+            timestamp=datetime.now(TZ).isoformat(),
+            case_id=body.case_id,
+            order_id=body.request.order_id.strip(),
+            stage_outcome=out.adjudication.stage_outcome,
+            model_id=out.model_id or settings.llm_model,
+            used_backup_llm=out.used_backup_llm,
+            fast_intent_hit=out.fast_intent_hit,
+            retried_validation=out.retried_validation,
+            degraded_to_human=out.degraded_to_human,
+            total_elapsed_ms=out.total_elapsed_ms,
+            stage_timings_ms=out.stage_timings_ms,
+            prompt_tokens=out.prompt_tokens,
+            completion_tokens=out.completion_tokens,
+            estimated_cost_cny=out.estimated_cost_cny,
+            http_status=200,
+        )
+    )
 
     return {
         "ok": True,
+        "trace_id": out.trace_id,
         "case_id": body.case_id,
         "adjudication": out.adjudication.model_dump(),
         "evidence": {
@@ -130,7 +189,9 @@ async def run_adjudicate(body: AdjudicateApiRequest) -> dict[str, Any]:
         },
         "retrieval": out.retrieval.model_dump() if out.retrieval else None,
         "meta": {
+            "trace_id": out.trace_id,
             "intent_confidence": out.intent_confidence,
+            "fast_intent_hit": out.fast_intent_hit,
             "retried_validation": out.retried_validation,
             "validation_errors_history": out.validation_errors_history,
             "degraded_to_human": out.degraded_to_human,
@@ -142,18 +203,19 @@ async def run_adjudicate(body: AdjudicateApiRequest) -> dict[str, Any]:
             "kb_version": out.kb_version,
             "prompt_tokens": out.prompt_tokens,
             "completion_tokens": out.completion_tokens,
+            "estimated_cost_cny": out.estimated_cost_cny,
         },
     }
 
 
 @app.post("/api/confirm")
 def confirm_and_execute(confirm: SeatConfirmRequest) -> dict[str, Any]:
-    """B-⑧ 坐席确认（采纳/修改必填理由/否决必填理由）-> 参数二次复核 -> B-⑨ 幂等执行回执。"""
-    adj = _LAST_ADJUDICATION_CACHE.get(confirm.case_id)
+    """B-⑧ 坐席确认（采纳/修改必填理由/否决必填理由）-> 参数二次复核 -> B-⑨ 原子幂等执行回执。"""
+    adj = ledger_store.get_adjudication_snapshot(confirm.case_id)
     if adj is None:
         raise HTTPException(
             status_code=404,
-            detail=f"未找到 case_id={confirm.case_id} 的最近裁定记录，请先点击「生成裁定建议」",
+            detail=f"未找到 case_id={confirm.case_id} 的已持久化裁定快照，请先点击「生成裁定建议」",
         )
     try:
         receipt = ledger_store.confirm_and_execute(

@@ -119,10 +119,10 @@ def validate_adjudication_output(
     rids = set(adj.cited_rule_ids)
     if adj.stage_outcome == "ADJUDICATED":
         # 6.0 防误套自动带回的不可抗力例外（must_include 会始终带回 COMP-EX-001/002 供核对，无不可抗力编码严禁引用）
-        if "COMP-EX-002" in rids and order.force_majeure_code != "WX-RAIN-ORANGE":
+        if "COMP-EX-002" in rids and "COMP-EX-001" not in rids and order.force_majeure_code != "WX-RAIN-ORANGE":
             errors.append(
                 f"误套免责规则：系统事实 force_majeure_code={order.force_majeure_code!r}，未触发深圳暴雨橙色预警(WX-RAIN-ORANGE)，"
-                "严禁引用或套用 COMP-EX-002（10元券），请从 cited_rule_ids 中移除 COMP-EX-002 并按实际超时分段规则重新计算！"
+                "严禁引用或套用 COMP-EX-002（10元券），请从 cited_rule_ids 中移除 COMP-EX-002 并按实际规则重新计算！"
             )
         if "COMP-EX-001" in rids and not order.force_majeure_code:
             errors.append(
@@ -130,8 +130,18 @@ def validate_adjudication_output(
                 "严禁引用 COMP-EX-001，请从 cited_rule_ids 中移除 COMP-EX-001 并按实际规则裁定！"
             )
 
+        # 6.0b 通用防重复计费红线：ACT-FULL-REFUND 全额退款严禁重复加配送费（paid_amount_fen 已含 delivery_fee_fen）
+        if adj.recommended_action == "ACT-FULL-REFUND":
+            exp_full = min(order.paid_amount_fen, 20000)
+            if adj.refund_amount_fen != exp_full:
+                errors.append(
+                    f"全额退款算术错误：order.paid_amount_fen={order.paid_amount_fen} 已包含配送费，"
+                    f"全额退款只能退 refund_amount_fen={exp_full}，严禁重复加配送费！你输出了 {adj.refund_amount_fen} 分，"
+                    f"请务必把 refund_amount_fen={exp_full} 并同步更新 compensation_amount_fen={exp_full + adj.coupon_amount_fen}！"
+                )
+
         # 6a. 超时分段赔付 COMP-TIMEOUT-001（非补差且系统事实确无不可抗力）
-        if "COMP-TIMEOUT-001" in rids and "COMP-TIMEOUT-003" not in rids and not order.force_majeure_code:
+        if "COMP-TIMEOUT-001" in rids and "COMP-TIMEOUT-003" not in rids and order.prior_compensated_fen == 0 and not order.force_majeure_code:
             exp = calc_timeout_payout(order.paid_amount_fen, order.late_minutes)
             if adj.coupon_amount_fen != exp or adj.refund_amount_fen != 0:
                 errors.append(
@@ -163,14 +173,15 @@ def validate_adjudication_output(
                 errors.append(
                     f"COMP-EX-002 暴雨橙色预警固定发放 1000 分无门槛券（不退款），你输出了 refund={adj.refund_amount_fen}, coupon={adj.coupon_amount_fen}"
                 )
-        # 6c. 超时漏赔补差 COMP-TIMEOUT-003
-        if "COMP-TIMEOUT-003" in rids and order.prior_compensated_fen > 0:
+        # 6d. 超时漏赔补差防重复全额赔付（只要历史已赔 prior_compensated_fen > 0 且涉及超时赔付，必须扣减已赔金额！）
+        if order.prior_compensated_fen > 0 and ({"COMP-TIMEOUT-003", "COMP-TIMEOUT-001"} & rids):
             target = calc_timeout_payout(order.paid_amount_fen, order.late_minutes)
             exp_diff = max(0, target - order.prior_compensated_fen)
-            if adj.coupon_amount_fen != exp_diff:
+            if adj.coupon_amount_fen != exp_diff or adj.refund_amount_fen != 0:
                 errors.append(
-                    f"COMP-TIMEOUT-003 补差算术失败：应赔 {target} 分 - 已赔 {order.prior_compensated_fen} 分 = {exp_diff} 分，"
-                    f"你输出了 {adj.coupon_amount_fen} 分"
+                    f"防重复赔付校验失败：本单历史已赔 {order.prior_compensated_fen} 分（prior_compensated_fen），"
+                    f"按 COMP-TIMEOUT-003 只能补差：应赔 {target} 分 - 已赔 {order.prior_compensated_fen} 分 = {exp_diff} 分，"
+                    f"严禁再次全额发券！请务必设 coupon_amount_fen={exp_diff}、compensation_amount_fen={exp_diff}、refund_amount_fen=0，并引用 COMP-TIMEOUT-003！"
                 )
         # 6d. 轻度/严重洒漏
         if "COMP-SPILL-001" in rids and "COMP-SPILL-002" not in rids:

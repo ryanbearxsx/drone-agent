@@ -1,0 +1,145 @@
+{
+  "sample_size": 30,
+  "sample_case_ids": [
+    "Q001",
+    "Q002",
+    "Q003",
+    "Q004",
+    "Q006",
+    "Q008",
+    "Q010",
+    "Q017",
+    "Q018",
+    "Q024",
+    "Q031",
+    "Q032",
+    "Q036",
+    "Q038",
+    "Q041",
+    "Q048",
+    "Q056",
+    "Q059",
+    "Q061",
+    "Q069",
+    "Q071",
+    "Q074",
+    "Q081",
+    "Q083",
+    "Q085",
+    "Q087",
+    "Q088",
+    "Q090",
+    "Q094",
+    "Q098"
+  ],
+  "e4_before_optimization": {
+    "label": "组1: 优化前基线(双LLM串行 + 硬校验)",
+    "sample_size": 30,
+    "overall_consistency": "28/30 (93.3%)",
+    "amount_accuracy": "29/30 (96.7%)",
+    "unblocked_violation_rate": "0/30 (0.0%)",
+    "retry_triggered": "3/30 (10.0%)",
+    "retry_rescued": "2/3",
+    "fast_intent_hit_rate": "0/30 (0.0%)",
+    "p50_ms": 13840.8,
+    "p95_ms": 22554.0,
+    "avg_ms": 14140.5,
+    "avg_prompt_tokens": 4652.0,
+    "avg_completion_tokens": 297.5,
+    "avg_cost_fen": 0.7219,
+    "stage_avg_ms": {
+      "entry_check_ms": 0.0,
+      "intent_ms": 2587.5,
+      "facts_ms": 0.7,
+      "retrieval_ms": 564.0,
+      "llm_adjudicate_ms": 10985.0,
+      "validate_ms": 0.1,
+      "adjudicate_and_validate_ms": 10985.1
+    }
+  },
+  "e4_after_optimization": {
+    "label": "组2: 生产优化版(快速意图 + 硬校验)",
+    "sample_size": 30,
+    "overall_consistency": "30/30 (100.0%)",
+    "amount_accuracy": "30/30 (100.0%)",
+    "unblocked_violation_rate": "0/30 (0.0%)",
+    "retry_triggered": "1/30 (3.3%)",
+    "retry_rescued": "1/1",
+    "fast_intent_hit_rate": "22/30 (73.3%)",
+    "p50_ms": 11617.0,
+    "p95_ms": 17337.8,
+    "avg_ms": 11870.4,
+    "avg_prompt_tokens": 3930.1,
+    "avg_completion_tokens": 265.3,
+    "avg_cost_fen": 0.7162,
+    "stage_avg_ms": {
+      "entry_check_ms": 0.0,
+      "intent_ms": 412.8,
+      "facts_ms": 1.9,
+      "retrieval_ms": 549.7,
+      "llm_adjudicate_ms": 10901.2,
+      "validate_ms": 0.1,
+      "adjudicate_and_validate_ms": 10901.3
+    }
+  },
+  "e3_without_step6_validation": {
+    "label": "组3: 消融对照(关闭第⑥步硬校验裸跑LLM)",
+    "sample_size": 30,
+    "overall_consistency": "27/30 (90.0%)",
+    "amount_accuracy": "27/30 (90.0%)",
+    "unblocked_violation_rate": "2/30 (6.7%)",
+    "retry_triggered": "0/30 (0.0%)",
+    "retry_rescued": "0/0",
+    "fast_intent_hit_rate": "22/30 (73.3%)",
+    "p50_ms": 10396.5,
+    "p95_ms": 21255.6,
+    "avg_ms": 11945.2,
+    "avg_prompt_tokens": 3802.5,
+    "avg_completion_tokens": 255.8,
+    "avg_cost_fen": 0.6781,
+    "stage_avg_ms": {
+      "entry_check_ms": 0.0,
+      "intent_ms": 976.9,
+      "facts_ms": 0.7,
+      "retrieval_ms": 536.5,
+      "llm_adjudicate_ms": 10428.1,
+      "validate_ms": 0.1,
+      "adjudicate_and_validate_ms": 10428.2
+    }
+  },
+  "e4_fault_injection_drills": {
+    "primary_503_failover": {
+      "injected_fault": "primary_503",
+      "used_backup_llm": true,
+      "actual_model_id": "deepseek-ai/DeepSeek-V3",
+      "stage_outcome": "ADJUDICATED",
+      "compensation_amount_fen": 2000,
+      "cited_rule_ids": [
+        "COMP-TIMEOUT-001"
+      ],
+      "elapsed_ms": 9993.98,
+      "passed": true
+    },
+    "primary_timeout_no_backup": {
+      "injected_fault": "primary_timeout",
+      "used_backup_llm": false,
+      "degraded_to_human": true,
+      "stage_outcome": "TRANSFER_HUMAN",
+      "compensation_amount_fen": 0,
+      "elapsed_ms": 684.38,
+      "passed": true
+    },
+    "rerank_timeout_degrade": {
+      "injected_fault": "rerank_timeout_1ms",
+      "retrieval_degraded": true,
+      "stage_outcome": "ADJUDICATED",
+      "compensation_amount_fen": 2000,
+      "cited_rule_ids": [
+        "COMP-TIMEOUT-001"
+      ],
+      "retrieval_ms": 259.34,
+      "elapsed_ms": 13967.25,
+      "passed": true
+    }
+  }
+}
