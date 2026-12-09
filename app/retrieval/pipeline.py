@@ -1,16 +1,17 @@
 """
-Step 4 核心模块：B-④ 四路召回 + RRF 融合 + 重排 + 配额组装与降级（对齐 PM 第七章与飞书 9.5）。
+Step 4 生产级核心模块：B-④ 四路召回 + RRF 融合 + 重排 + 配额组装与降级（对齐 PM 第七章与飞书 9.5）。
 
-完整链路：
-1. 查询构造：基于 Step 3 复核后的有效意图 + 事实摘要构造 Q_struct / Q_kw / Q_vec（绝不用顾客原话直接搜）；
-2. 四路并行召回（版本/城市/生效期前置过滤）：
-   - R1：查 kb_rule 精确条件匹配（命中直接锁定，不参与 RRF 与 0.35 重排淘汰）；
-   - R2：查 kb_chunk（A 级规则）BM25 关键词检索 Top 20（给缺字段与酌情条款兜底）；
-   - R3：查 kb_chunk（SOP / FAQ / 话术）向量余弦召回（SOP Top 10 + FAQ/话术 Top 10）；
-   - R4：查 kb_chunk（C 级历史案例）向量余弦召回 Top 10；
-3. RRF 融合（k=60）+ 去重 + must_include 自动带回绑定例外 + 冲突/过时历史案例自动丢弃；
-4. 真重排（BAAI/bge-reranker-v2-m3，20 进 5，低于 0.35 丢弃但 R1 豁免，超时降级按 RRF 截前 5）；
-5. 配额组装（A 级规则 <=3 放最前 + SOP 1 条 + 案例/FAQ 1 条）+ 最多 3 轮改写 + 超时降级标记。
+生产级架构亮点：
+1. 纯数据驱动 R1 通用 JSON 条件解释器（evaluate_rule_expr）：直接解析执行 kb_rule.condition_json，
+   零 rule_id 代码硬编码，运营/PM 新增规则免发版生效；
+2. 外置领域同义词（cfg_synonyms）+ 领域自定义分词词典/停用词（loader.py）+ 3 轮梯度改写：
+   - 第 1 轮：tier1 核心同义词 + 严格城市/意图过滤；
+   - 第 2 轮：全量口语同义词 + 放宽 R3 辅助材料意图过滤；
+   - 第 3 轮：全量同义词 + 放宽 R2 跨城兜底规则检索；
+3. 两级缓存 + 连接池：kb_version 不可变快照缓存 + Query Embedding LRU/TTL 缓存 + Rerank 连接池复用；
+4. 存储层向量自动下推：检测底层 store 是否具备 search_vector_chunks()（如 PGVectorKBStore），
+   有则直接下推 PostgreSQL pgvector HNSW (<=>) 索引，否则回退本地余弦扫描；
+5. 检索内部子阶段耗时全埋点（stage_timings_ms）：精确观测 r1 / r2_bm25 / embed / r3_r4_vec / rerank 耗时与缓存命中。
 """
 
 from __future__ import annotations
@@ -18,28 +19,28 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from typing import Any, Optional
 
 import httpx
 
 from app.config import settings
-from app.kb.loader import fetch_embeddings, local_hash_embedding, tokenize_chinese
+from app.kb.loader import fetch_embeddings, load_synonyms_from_disk, local_hash_embedding, tokenize_chinese
 from app.kb.store_sqlite import SQLiteKBStore
 from app.schemas import FactSnapshot, IntentType, RetrievalResult, RetrievedMaterial
 from app.tools.mock_fulfillment import EvidenceBundle
 
-# 领域同义词扩展表（用于构造 Q_kw 关键词查询与多轮改写）
-INTENT_SYNONYMS: dict[str, list[str]] = {
-    "超时催送": ["超时", "延误", "晚点", "分段赔付", "推送延迟", "暴雨", "空域管制"],
-    "取消与退款": ["取消", "退款", "违约金", "备餐损耗", "红包", "优惠券", "清算", "到账"],
-    "未收到餐": ["未入柜", "空格", "丢餐", "错放", "贴码", "清柜", "尾号", "监控"],
-    "餐品洒漏": ["洒漏", "渗漏", "破损", "变形", "部分损坏", "缺件", "包装完好"],
-    "取餐柜异常": ["起降柜", "空投柜", "柜门", "黑屏", "断电", "卡死", "远程开锁", "冒烟", "安全"],
-    "赔付与费用争议": ["补差", "门槛券", "无门槛", "配送费", "包装费", "少退", "酌情"],
-    "重复投诉与催办": ["重复投诉", "催办", "24小时", "升级", "历史工单", "致歉券"],
-    "其他 / 无法归类": ["噪音", "隐私", "小程序", "白屏", "范围外", "转人工"],
-}
+
+def _group_synonym_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    grouped: dict[str, dict[str, list[str]]] = {}
+    for r in rows:
+        bucket = grouped.setdefault(r["intent"], {"tier1": [], "all": []})
+        term = r["term"]
+        if term not in bucket["all"]:
+            bucket["all"].append(term)
+        if int(r.get("tier", 1)) == 1 and term not in bucket["tier1"]:
+            bucket["tier1"].append(term)
+    return grouped
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -89,15 +90,131 @@ def bm25_rank(
     return scored
 
 
+# ==============================================================================
+# R1 通用数据驱动 JSON 规则条件解释器（零 rule_id 硬编码）
+# ==============================================================================
+
+def _build_rule_eval_context(snapshot: FactSnapshot, effective_intent: IntentType) -> dict[str, Any]:
+    """把事实快照压平成规则表达式引擎可读的只读上下文字典。"""
+    order = snapshot.order
+    assert order is not None
+    ev_blob = " ".join(f"{e.type} {e.detail}" for e in snapshot.events)
+    return {
+        "effective_intent": effective_intent,
+        "ev_blob": ev_blob,
+        "cancel_reason": order.cancel_reason or "",
+        "gaps_count": len(snapshot.gaps),
+        "first_gap_field": snapshot.gaps[0].field if snapshot.gaps else "",
+        "conflicts_count": len(snapshot.conflicts),
+        "order": {
+            "order_id": order.order_id,
+            "city": order.city,
+            "route_id": order.route_id,
+            "cabinet_id": order.cabinet_id,
+            "category_id": order.category_id,
+            "status": order.status,
+            "paid_amount_fen": order.paid_amount_fen,
+            "delivery_fee_fen": order.delivery_fee_fen,
+            "coupon_amount_fen": order.coupon_amount_fen,
+            "late_minutes": order.late_minutes,
+            "force_majeure_code": order.force_majeure_code,
+            "prior_compensated_fen": order.prior_compensated_fen,
+            "prior_ticket_id": order.prior_ticket_id,
+        },
+    }
+
+
+def _resolve_ctx_field(ctx: dict[str, Any], field_path: str) -> Any:
+    cur: Any = ctx
+    for part in field_path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def evaluate_rule_expr(expr: dict[str, Any], ctx: dict[str, Any]) -> bool:
+    """
+    递归求值声明式 JSON 规则谓词树。
+    支持组合算子：all / any / not / always / never；
+    支持原子比较：eq / neq / gt / gte / lt / lte / in / not_in / is_null / not_null / contains_any / not_contains_any。
+    """
+    if not expr:
+        return False
+    if expr.get("never") is True:
+        return False
+    if expr.get("always") is True:
+        return True
+    if "all" in expr:
+        return all(evaluate_rule_expr(sub, ctx) for sub in expr["all"])
+    if "any" in expr:
+        return any(evaluate_rule_expr(sub, ctx) for sub in expr["any"])
+    if "not" in expr:
+        return not evaluate_rule_expr(expr["not"], ctx)
+
+    field_path = expr.get("field")
+    if not field_path:
+        return False
+    val = _resolve_ctx_field(ctx, field_path)
+
+    if "is_null" in expr:
+        is_empty = val is None or val == ""
+        return is_empty if expr["is_null"] else (not is_empty)
+    if "not_null" in expr:
+        is_present = val is not None and val != ""
+        return is_present if expr["not_null"] else (not is_present)
+    if "eq" in expr:
+        return val == expr["eq"]
+    if "neq" in expr:
+        return val != expr["neq"]
+    if "gt" in expr:
+        return val is not None and val > expr["gt"]
+    if "gte" in expr:
+        return val is not None and val >= expr["gte"]
+    if "lt" in expr:
+        return val is not None and val < expr["lt"]
+    if "lte" in expr:
+        return val is not None and val <= expr["lte"]
+    if "in" in expr:
+        return val in expr["in"]
+    if "not_in" in expr:
+        return val not in expr["not_in"]
+    if "contains_any" in expr:
+        text = str(val or "")
+        return any(str(k) in text for k in expr["contains_any"])
+    if "not_contains_any" in expr:
+        text = str(val or "")
+        return all(str(k) not in text for k in expr["not_contains_any"])
+    return False
+
+
+def _render_hit_reason(template: str, ctx: dict[str, Any], rule_id: str) -> str:
+    if not template:
+        return f"R1精确命中: {rule_id}"
+    flat = {
+        "effective_intent": ctx["effective_intent"],
+        "cancel_reason": ctx["cancel_reason"],
+        "gaps_count": ctx["gaps_count"],
+        "first_gap_field": ctx["first_gap_field"],
+    }
+    for k, v in ctx["order"].items():
+        flat[f"order.{k}"] = v
+    out = template
+    for k, v in flat.items():
+        out = out.replace("{" + k + "}", str(v if v is not None else ""))
+    return out
+
+
 def match_rule_condition(
     rule: dict[str, Any],
     snapshot: FactSnapshot,
     effective_intent: IntentType,
 ) -> tuple[bool, str]:
     """
-    R1 数据驱动精确条件匹配器：
-    直接读 kb_rule 的 intent / city / condition_json，与事实快照的硬字段逐项核对，
-    命中返回 (True, 命中理由)，供前端溯源与第 ⑥ 步校验使用。
+    R1 纯数据驱动精确条件匹配器：
+    直接读 kb_rule 的 intent / city / condition_json["match"]，由通用 JSON 谓词引擎求值，
+    全函数零 rule_id 硬编码，新增业务规则仅需配置 condition_json 即可生效。
     """
     order = snapshot.order
     if order is None:
@@ -111,156 +228,41 @@ def match_rule_condition(
     if rule["intent"] != "ALL" and rule["intent"] != effective_intent:
         return False, ""
 
-    rid = rule["rule_id"]
-    cond = rule["condition_json"]
-    ev_blob = " ".join(f"{e.type} {e.detail}" for e in snapshot.events)
-    cancel_reason = order.cancel_reason or ""
-
-    # --- 通用高优特殊/免责条件 ---
-    if cond.get("safety_hazard"):
-        if any(k in ev_blob for k in ("冒烟", "安全告警", "漏电", "焦糊")):
-            return True, "R1精确命中: 检测到紧急安全告警事件"
+    cond = rule.get("condition_json") or {}
+    match_expr = cond.get("match")
+    if not isinstance(match_expr, dict):
         return False, ""
 
-    if cond.get("force_majeure_code"):
-        if order.force_majeure_code == cond["force_majeure_code"]:
-            return True, f"R1精确命中: city={order.city} AND force_majeure={order.force_majeure_code}"
-        return False, ""
-
-    if cond.get("force_majeure") is True:
-        excludes = cond.get("exclude_codes", [])
-        if order.force_majeure_code and order.force_majeure_code not in excludes:
-            return True, f"R1精确命中: 不可抗力编码={order.force_majeure_code}"
-        return False, ""
-
-    if cond.get("requires_human_review"):
-        if snapshot.gaps:
-            return True, f"R1精确命中: 关键取证字段缺失({snapshot.gaps[0].field})"
-        if any(k in ev_blob for k in ("跨单对比", "平稳着陆", "格口异常开启")):
-            return True, "R1精确命中: 存在需人工核责/酌情复核事件"
-        return False, ""
-
-    if cond.get("out_of_scope"):
-        return True, f"R1精确命中: 范围外诉求({effective_intent})"
-
-    if cond.get("require_delivery_type"):
-        # RULE-ENTRY-001 已在 B-① 入口阶段处理，正常无人机单不重复命中
-        return False, ""
-
-    # --- 超时催送规则 ---
-    if rid == "COMP-TIMEOUT-001":
-        if order.late_minutes >= cond.get("late_minutes_min", 10) and not order.force_majeure_code:
-            return True, f"R1精确命中: late_minutes={order.late_minutes}>=10 AND 非不可抗力"
-        return False, ""
-
-    if rid == "COMP-TIMEOUT-002":
-        if order.late_minutes < cond.get("late_minutes_max_exclusive", 10) and not order.force_majeure_code:
-            return True, f"R1精确命中: late_minutes={order.late_minutes}<10（未达起赔门槛或仅推送延迟）"
-        return False, ""
-
-    if rid == "COMP-TIMEOUT-003":
-        if order.prior_compensated_fen > 0 and order.late_minutes >= 10:
-            return True, f"R1精确命中: 历史已赔{order.prior_compensated_fen}分且实际超时{order.late_minutes}分钟"
-        return False, ""
-
-    # --- 取消与退款规则 ---
-    if rid == "RULE-CANCEL-002":
-        if order.late_minutes >= 10:
-            return True, f"R1精确命中: 已超时{order.late_minutes}分钟触发免责取消"
-        return False, ""
-
-    if rid == "RULE-CANCEL-003":
-        if "商家" in cancel_reason or "商家取消" in ev_blob:
-            return True, "R1精确命中: 商家缺货/主动拒单取消"
-        return False, ""
-
-    if rid == "RULE-CANCEL-004":
-        if any(k in cancel_reason or k in ev_blob for k in ("系统异常", "静默取消", "取消接口报错", "系统误标")):
-            return True, f"R1精确命中: 系统异常取消/归因错误({cancel_reason})"
-        return False, ""
-
-    if rid == "RULE-CANCEL-001":
-        if ("顾客" in cancel_reason and "误标" not in cancel_reason) and order.late_minutes < 10:
-            return True, f"R1精确命中: 顾客主动取消({cancel_reason})"
-        return False, ""
-
-    if rid == "RULE-REFUND-001":
-        if any(k in cancel_reason or k in ev_blob for k in ("退款发起", "网关回执", "清算", "原路退款")):
-            return True, "R1精确命中: 涉及退款到账时效或支付网关回执异常"
-        return False, ""
-
-    if rid == "RULE-REFUND-002":
-        if order.coupon_amount_fen > 0 or any(k in ev_blob for k in ("红包", "优惠券")):
-            return True, "R1精确命中: 涉及取消后红包/优惠券退回或补发"
-        return False, ""
-
-    # --- 未收到餐规则 ---
-    if rid == "COMP-UNDELIV-001":
-        if any(k in ev_blob for k in ("未入柜", "未实际入柜", "空投异常")):
-            return True, "R1精确命中: 传感器确认格口为空/未实际入柜"
-        return False, ""
-
-    if rid == "COMP-UNDELIV-002":
-        if any(k in ev_blob for k in ("错放", "贴码错误")):
-            return True, "R1精确命中: 地勤装机贴码错放他单餐品"
-        return False, ""
-
-    if rid == "COMP-UNDELIV-003":
-        if any(k in ev_blob for k in ("尾号开柜", "超期清柜", "异常开启")):
-            return True, "R1精确命中: 柜机记录已验尾号取餐/超期清柜/异常开门"
-        return False, ""
-
-    # --- 餐品洒漏规则 ---
-    if rid == "COMP-SPILL-001":
-        if "轻度" in ev_blob:
-            return True, "R1精确命中: 降落轻度渗漏（不足30%且可食用）"
-        return False, ""
-
-    if rid == "COMP-SPILL-002":
-        if any(k in ev_blob for k in ("降落冲击", "严重", "洒漏达30%", "泼洒约一半")):
-            return True, "R1精确命中: 降落冲击导致严重洒漏无法食用"
-        return False, ""
-
-    if rid == "COMP-SPILL-003":
-        if any(k in ev_blob for k in ("单份", "小菜", "平稳着陆")):
-            return True, "R1精确命中: 局部单份损坏/缺件或外包装完好归责争议"
-        return False, ""
-
-    # --- 取餐柜异常规则 ---
-    if rid == "COMP-CABINET-001":
-        if any(k in ev_blob for k in ("支持后台远程开锁", "后台在线可远程开锁", "后台在线")) and "失败" not in ev_blob:
-            return True, "R1精确命中: 柜机轻微异常且后台在线支持远程协助"
-        return False, ""
-
-    if rid == "COMP-CABINET-002":
-        if any(k in ev_blob for k in ("柜机断电", "柜机宕机", "锁控卡死", "远程开锁失败", "黑屏断电")):
-            return True, "R1精确命中: 起降柜严重故障且无法远程开柜取餐"
-        return False, ""
-
-    # --- 赔付与费用争议 / 重复投诉 ---
-    if rid == "RULE-FEE-001":
-        if any(k in ev_blob for k in ("账单", "少退", "结算页")):
-            return True, "R1精确命中: 账单配送费/包装费或退款差额核对"
-        return False, ""
-
-    if rid == "RULE-FEE-002":
-        if any(k in ev_blob for k in ("误发门槛券", "消费门槛", "满20减")):
-            return True, "R1精确命中: 历史误发带消费门槛赔付券"
-        return False, ""
-
-    if rid == "RULE-REPEAT-001":
-        return True, "R1精确命中: 重复投诉/历史工单进度与超期升级核查"
-
+    ctx = _build_rule_eval_context(snapshot, effective_intent)
+    if evaluate_rule_expr(match_expr, ctx):
+        reason = _render_hit_reason(cond.get("hit_reason", ""), ctx, rule["rule_id"])
+        return True, reason
     return False, ""
 
 
 class RetrievalPipeline:
-    """B-④ 四路并行召回 + RRF 融合 + 真重排 + 配额组装流水线（带版本快照缓存与连接池复用）。"""
+    """
+    B-④ 生产级四路并行召回 + RRF 融合 + 真重排 + 配额组装流水线：
+    - kb_version 不可变快照缓存 + 外置同义词表缓存
+    - Query Embedding TTL/LRU 缓存 + Rerank 连接池复用
+    - 自动识别 PGVectorKBStore 并下推向量近邻召回至 pgvector HNSW 索引
+    - 3 轮梯度改写 + 检索子阶段毫秒级埋点
+    """
 
-    def __init__(self, store: SQLiteKBStore) -> None:
-        self.store = store
+    def __init__(
+        self,
+        store: Any = None,
+        embed_cache_maxsize: int = 512,
+        embed_cache_ttl_sec: float = 600.0,
+    ) -> None:
+        self.store = store if store is not None else SQLiteKBStore()
         # 按 kb_version 缓存不可变快照，切指针/回滚时天然零脏读、免重复 JSON 解析
         self._version_cache: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
+        self._synonyms_cache: Optional[dict[str, dict[str, list[str]]]] = None
+        # Query Embedding LRU + TTL 缓存：key=(use_remote, query_text) -> (expire_ts, vector)
+        self._embed_cache: OrderedDict[tuple[bool, str], tuple[float, list[float]]] = OrderedDict()
+        self._embed_cache_maxsize = embed_cache_maxsize
+        self._embed_cache_ttl_sec = embed_cache_ttl_sec
         self._rerank_client: Optional[httpx.AsyncClient] = None
 
     def _get_rerank_client(self) -> httpx.AsyncClient:
@@ -274,6 +276,26 @@ class RetrievalPipeline:
         if self._rerank_client is not None and not self._rerank_client.is_closed:
             await self._rerank_client.aclose()
             self._rerank_client = None
+
+    def clear_caches(self) -> None:
+        """供热更新同义词或压测冷启动对照时手动清理进程内缓存。"""
+        self._version_cache.clear()
+        self._synonyms_cache = None
+        self._embed_cache.clear()
+
+    def _get_synonyms(self) -> dict[str, dict[str, list[str]]]:
+        if self._synonyms_cache is not None:
+            return self._synonyms_cache
+        loaded: dict[str, dict[str, list[str]]] = {}
+        if callable(getattr(self.store, "get_intent_synonyms", None)):
+            try:
+                loaded = self.store.get_intent_synonyms()
+            except Exception:
+                loaded = {}
+        if not loaded:
+            loaded = _group_synonym_rows(load_synonyms_from_disk())
+        self._synonyms_cache = loaded
+        return loaded
 
     def _get_version_snapshot(
         self, kb_version: str
@@ -293,20 +315,38 @@ class RetrievalPipeline:
         evidence: EvidenceBundle,
         round_idx: int = 1,
     ) -> list[str]:
-        """构造 Q_kw（第 2/3 轮改写时扩充同义词提高召回面）。"""
+        """构造 Q_kw（从外置 cfg_synonyms 读取：第 1 轮补 tier1 核心词，第 2/3 轮补全量口语扩展词）。"""
         base_text = evidence.fact_summary
         tokens = tokenize_chinese(base_text).split()
-        syns = INTENT_SYNONYMS.get(evidence.effective_intent, [])
+        syn_map = self._get_synonyms()
+        bucket = syn_map.get(evidence.effective_intent, {"tier1": [], "all": []})
         if round_idx == 1:
-            return tokens + syns[:4]
-        return tokens + syns
+            return tokens + bucket.get("tier1", [])
+        return tokens + bucket.get("all", [])
 
-    async def _embed_query(self, text: str, use_remote: bool) -> list[float]:
+    async def _embed_query(self, text: str, use_remote: bool) -> tuple[list[float], bool]:
+        """带 TTL + LRU 缓存的查询向量计算，返回 (1024维向量, 是否命中缓存)。"""
+        key = (use_remote, text)
+        now = time.monotonic()
+        entry = self._embed_cache.get(key)
+        if entry is not None:
+            expire_at, vec = entry
+            if now < expire_at:
+                self._embed_cache.move_to_end(key)
+                return vec, True
+            self._embed_cache.pop(key, None)
+
         if not use_remote:
-            return local_hash_embedding(text)
-        # 在线程池里执行同步 httpx 向量调用，避免阻塞事件循环
-        vecs, _ = await asyncio.to_thread(fetch_embeddings, [text], True)
-        return vecs[0]
+            vec = local_hash_embedding(text)
+        else:
+            # 在线程池里执行同步 httpx 向量调用，避免阻塞事件循环
+            vecs, _ = await asyncio.to_thread(fetch_embeddings, [text], True)
+            vec = vecs[0]
+
+        self._embed_cache[key] = (now + self._embed_cache_ttl_sec, vec)
+        while len(self._embed_cache) > self._embed_cache_maxsize:
+            self._embed_cache.popitem(last=False)
+        return vec, False
 
     async def _call_remote_rerank(
         self,
@@ -361,8 +401,9 @@ class RetrievalPipeline:
         enable_rerank: bool = True,
         rerank_min_score: Optional[float] = None,
     ) -> tuple[RetrievalResult, list[str]]:
-        """执行单轮四路召回 + RRF + 重排 + 组装（支持消融实验开关控制）。"""
+        """执行单轮四路召回 + RRF + 重排 + 组装（支持消融实验开关、3 轮梯度放宽与 PG HNSW 自动下推）。"""
         t0 = time.perf_counter()
+        sub_timings: dict[str, float] = {}
         degraded = False
         dropped_conflict_cases: list[str] = []
 
@@ -371,10 +412,15 @@ class RetrievalPipeline:
         city = order.city
         eff_intent = evidence.effective_intent
 
+        t_snap = time.perf_counter()
         all_rules, all_chunks, chunk_by_rule_id = self._get_version_snapshot(kb_version)
+        sub_timings["snapshot_cache_ms"] = round((time.perf_counter() - t_snap) * 1000, 2)
 
-        # 前置过滤：按城市过滤可用文本块
-        city_chunks = [c for c in all_chunks if c["city"] in (city, "ALL")]
+        # 前置过滤：第 1/2 轮按城市严格过滤；第 3 轮兜底放宽城市限制以防漏召通用规则
+        city_chunks = all_chunks if round_idx >= 3 else [c for c in all_chunks if c["city"] in (city, "ALL")]
+        # 检测存储后端是否支持原生向量索引下推（如 PGVectorKBStore.search_vector_chunks）
+        use_pg_pushdown = callable(getattr(self.store, "search_vector_chunks", None))
+        sub_timings["vector_pushdown"] = 1.0 if use_pg_pushdown else 0.0
 
         # 构造查询：Q_kw 与 Q_vec
         q_kw = self._build_keyword_query(evidence, round_idx=round_idx)
@@ -382,24 +428,69 @@ class RetrievalPipeline:
 
         # --- 四路并行任务 ---
         async def run_r1() -> list[tuple[dict[str, Any], str]]:
+            t_r1_s = time.perf_counter()
             if not enable_r1:
+                sub_timings["r1_ms"] = 0.0
                 return []
             hits: list[tuple[dict[str, Any], str]] = []
             for r in all_rules:
                 ok, reason = match_rule_condition(r, evidence.snapshot, eff_intent)
                 if ok and r["rule_id"] in chunk_by_rule_id:
                     hits.append((chunk_by_rule_id[r["rule_id"]], reason))
+            sub_timings["r1_ms"] = round((time.perf_counter() - t_r1_s) * 1000, 2)
             return hits[:10]
 
         async def run_r2() -> list[tuple[dict[str, Any], float]]:
+            t_r2_s = time.perf_counter()
             if not enable_bm25:
+                sub_timings["r2_bm25_ms"] = 0.0
                 return []
             rule_chunks = [c for c in city_chunks if c["content_type"] == "rule" and c["authority"] == "A"]
-            return bm25_rank(q_kw, rule_chunks)[:20]
+            res = bm25_rank(q_kw, rule_chunks)[:20]
+            sub_timings["r2_bm25_ms"] = round((time.perf_counter() - t_r2_s) * 1000, 2)
+            return res
 
         async def run_r3_r4() -> tuple[list[tuple[dict[str, Any], float]], list[tuple[dict[str, Any], float]]]:
-            q_vec = await self._embed_query(query_text, use_remote=use_remote_models)
-            # 消融模式（纯向量基线）：当 R1 与 BM25 均关闭时，让向量通道也去捞 A 级规则块
+            t_emb = time.perf_counter()
+            q_vec, cache_hit = await self._embed_query(query_text, use_remote=use_remote_models)
+            sub_timings["embed_ms"] = round((time.perf_counter() - t_emb) * 1000, 2)
+            sub_timings["embed_cache_hit"] = 1.0 if cache_hit else 0.0
+
+            t_vec = time.perf_counter()
+            # 第 1 轮按意图精准过滤辅助材料；第 2/3 轮放宽意图过滤扩大召回面
+            aux_intent_filter = eff_intent if round_idx == 1 else None
+            city_filter = city if round_idx < 3 else None
+
+            if use_pg_pushdown:
+                # 生产级下推：直接走 PostgreSQL pgvector HNSW (<=>) 索引，仅将 Top-K 传回 Python 内存
+                def _pg_query_all() -> tuple[list[tuple[dict[str, Any], float]], list[tuple[dict[str, Any], float]]]:
+                    rule_vec_rows: list[dict[str, Any]] = []
+                    if not enable_r1 and not enable_bm25:
+                        rule_vec_rows = self.store.search_vector_chunks(
+                            query_vec=q_vec, content_types=["rule"], city=city_filter,
+                            intent=None, authority="A", limit=10, kb_version=kb_version,
+                        )
+                    sop_rows = self.store.search_vector_chunks(
+                        query_vec=q_vec, content_types=["sop"], city=city_filter,
+                        intent=aux_intent_filter, limit=10, kb_version=kb_version,
+                    )
+                    faq_rows = self.store.search_vector_chunks(
+                        query_vec=q_vec, content_types=["faq", "script"], city=city_filter,
+                        intent=aux_intent_filter, limit=10, kb_version=kb_version,
+                    )
+                    case_rows = self.store.search_vector_chunks(
+                        query_vec=q_vec, content_types=["case"], city=None,
+                        intent=None, authority="C", limit=10, kb_version=kb_version,
+                    )
+                    r3_list = [(row, float(row.get("score", 0.0))) for row in (rule_vec_rows + sop_rows + faq_rows)]
+                    r4_list = [(row, float(row.get("score", 0.0))) for row in case_rows]
+                    return r3_list, r4_list
+
+                r3_out, r4_out = await asyncio.to_thread(_pg_query_all)
+                sub_timings["r3_r4_vec_ms"] = round((time.perf_counter() - t_vec) * 1000, 2)
+                return r3_out, r4_out
+
+            # SQLite 本地路径：基于版本快照内存余弦扫描
             if not enable_r1 and not enable_bm25:
                 rule_vec_scored = sorted(
                     [
@@ -415,7 +506,8 @@ class RetrievalPipeline:
 
             aux_chunks = [
                 c for c in city_chunks
-                if c["content_type"] in ("sop", "faq", "script") and c["intent"] in (eff_intent, "ALL")
+                if c["content_type"] in ("sop", "faq", "script")
+                and (aux_intent_filter is None or c["intent"] in (aux_intent_filter, "ALL"))
             ]
             sop_scored = sorted(
                 [(c, cosine_similarity(q_vec, c["embedding"])) for c in aux_chunks if c["content_type"] == "sop"],
@@ -433,6 +525,7 @@ class RetrievalPipeline:
                 key=lambda x: x[1],
                 reverse=True,
             )[:10]
+            sub_timings["r3_r4_vec_ms"] = round((time.perf_counter() - t_vec) * 1000, 2)
             return (rule_vec_scored + sop_scored + faq_scored), case_scored
 
         # 整体召回超时保护（默认 1.2s / 公网可调）
@@ -499,9 +592,9 @@ class RetrievalPipeline:
                 cid = ch["chunk_id"]
                 if cid in candidate_map:
                     continue  # 已被 R1 锁定，不重复占位
-                # C 级案例防毒校验：若标了过时冲突，或关联规则与 R1 锁定冲突 -> 直接丢弃！
+                # C 级案例防毒校验：若标了过时冲突 -> 直接丢弃！
                 if ch["content_type"] == "case":
-                    meta = ch.get("metadata", {})
+                    meta = ch.get("metadata") or {}
                     if meta.get("outdated_conflict"):
                         dropped_conflict_cases.append(cid)
                         continue
@@ -525,6 +618,7 @@ class RetrievalPipeline:
         all_candidates = list(candidate_map.values()) + rrf_top20
 
         # --- 重排（bge-reranker-v2-m3，R1 锁定规则免淘汰）---
+        t_rr = time.perf_counter()
         if use_remote_models and enable_rerank and all_candidates:
             scores, rerank_timed_out = await self._call_remote_rerank(
                 query_text=query_text,
@@ -545,6 +639,7 @@ class RetrievalPipeline:
                     item["rerank_score"] = 0.95 if item["source_channel"] == "R1_RULE_MATCH" else 0.85
                 else:
                     item["rerank_score"] = round(min(0.36 + item["rrf_score"] * 12.0, 0.84), 4)
+        sub_timings["rerank_ms"] = round((time.perf_counter() - t_rr) * 1000, 2)
 
         # 过滤低分噪声（< min_score 淘汰，但 R1 / MUST_INCLUDE 豁免淘汰！）
         min_score = settings.rerank_min_score if rerank_min_score is None else rerank_min_score
@@ -590,7 +685,7 @@ class RetrievalPipeline:
         ]
 
         has_a_rule = any(m.citable and m.authority == "A" for m in materials)
-        _ = (time.perf_counter() - t0) * 1000
+        sub_timings["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
         return (
             RetrievalResult(
@@ -599,6 +694,7 @@ class RetrievalPipeline:
                 degraded=degraded,
                 has_applicable_rule=has_a_rule,
                 materials=materials,
+                stage_timings_ms=sub_timings,
             ),
             dropped_conflict_cases,
         )
@@ -617,7 +713,7 @@ class RetrievalPipeline:
         rerank_min_score: Optional[float] = None,
     ) -> tuple[RetrievalResult, list[str]]:
         """
-        对外主入口：支持最多 3 轮改写召回与消融参数开关；
+        对外主入口：支持最多 3 轮梯度改写召回与消融参数开关；
         3 轮仍无 A 级正式规则时返回 has_applicable_rule=False（交 Step 5 合法转人工）。
         """
         kb_version = self.store.get_active_version()

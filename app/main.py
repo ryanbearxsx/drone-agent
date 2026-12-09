@@ -22,14 +22,23 @@ from app.agent.orchestrator import AgentRunOutput, CockpitAgentOrchestrator
 from app.config import PROJECT_ROOT, settings
 from app.feedback.ledger import FeedbackLedgerStore
 from app.kb.loader import load_kb_from_disk
+from app.kb.store_pgvector import PGVectorKBStore
 from app.kb.store_sqlite import SQLiteKBStore
 from app.observability import RequestTraceRecord, telemetry
 from app.schemas import CockpitRequest, SeatConfirmRequest
 
 TZ = timezone(timedelta(hours=8))
 
-# 初始化核心单例（如果本地 SQLite 还没导库，自动首次导入）
-kb_store = SQLiteKBStore()
+
+def create_kb_store() -> SQLiteKBStore | PGVectorKBStore:
+    """按 .env 的 KB_STORAGE_BACKEND 零改动切换 SQLite / PostgreSQL+pgvector 存储后端。"""
+    if settings.kb_storage_backend == "pgvector":
+        return PGVectorKBStore(dsn=settings.pg_dsn)
+    return SQLiteKBStore()
+
+
+# 初始化核心单例（如果目标库还没导库，自动首次导入）
+kb_store = create_kb_store()
 try:
     kb_store.get_active_version()
 except RuntimeError:

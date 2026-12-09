@@ -1,0 +1,190 @@
+{
+  "model": "Qwen/Qwen2.5-32B-Instruct",
+  "sample_count": 10,
+  "non_llm_ms": {
+    "mean": 664.7,
+    "p50": 620.1,
+    "p95": 1055.5
+  },
+  "ttft_ms": {
+    "mean": 774.1,
+    "p50": 723.0,
+    "p95": 1324.1
+  },
+  "decode_ms": {
+    "mean": 7617.0,
+    "p50": 7394.9,
+    "p95": 12436.1
+  },
+  "total_llm_ms": {
+    "mean": 8391.2,
+    "p50": 8118.0,
+    "p95": 13130.7
+  },
+  "prompt_tokens_mean": 3626.5,
+  "completion_tokens_mean": 248.4,
+  "decode_tps": {
+    "mean": 33.84,
+    "p50": 32.8,
+    "min": 20.02,
+    "max": 43.52
+  },
+  "intranet_extrapolation": {
+    "intranet_vllm_45tps": {
+      "assumed_ttft_ms": 600,
+      "assumed_decode_tps": 45.0,
+      "measured_mean_out_tokens": 248.4,
+      "measured_mean_non_llm_ms": 664.7,
+      "est_decode_ms": 5520.0,
+      "est_e2e_ms": 6784.7
+    },
+    "intranet_vllm_60tps": {
+      "assumed_ttft_ms": 500,
+      "assumed_decode_tps": 60.0,
+      "measured_mean_out_tokens": 248.4,
+      "measured_mean_non_llm_ms": 664.7,
+      "est_decode_ms": 4140.0,
+      "est_e2e_ms": 5304.7
+    },
+    "intranet_trtllm_80tps": {
+      "assumed_ttft_ms": 400,
+      "assumed_decode_tps": 80.0,
+      "measured_mean_out_tokens": 248.4,
+      "measured_mean_non_llm_ms": 664.7,
+      "est_decode_ms": 3105.0,
+      "est_e2e_ms": 4169.7
+    }
+  },
+  "records": [
+    {
+      "case_id": "Q001",
+      "intent": "超时催送",
+      "non_llm_ms": 1055.5,
+      "ttft_ms": 914.0,
+      "decode_ms": 8103.1,
+      "total_llm_ms": 9017.1,
+      "prompt_tokens": 3964,
+      "completion_tokens": 265,
+      "decode_tps": 32.7,
+      "e2e_tps": 29.39,
+      "output_chars": 625
+    },
+    {
+      "case_id": "Q004",
+      "intent": "超时催送",
+      "non_llm_ms": 552.7,
+      "ttft_ms": 1324.1,
+      "decode_ms": 6722.7,
+      "total_llm_ms": 8046.9,
+      "prompt_tokens": 4078,
+      "completion_tokens": 250,
+      "decode_tps": 37.19,
+      "e2e_tps": 31.07,
+      "output_chars": 611
+    },
+    {
+      "case_id": "Q031",
+      "intent": "超时催送",
+      "non_llm_ms": 809.1,
+      "ttft_ms": 753.8,
+      "decode_ms": 7866.9,
+      "total_llm_ms": 8620.7,
+      "prompt_tokens": 3717,
+      "completion_tokens": 306,
+      "decode_tps": 38.9,
+      "e2e_tps": 35.5,
+      "output_chars": 691
+    },
+    {
+      "case_id": "Q036",
+      "intent": "取消与退款",
+      "non_llm_ms": 656.6,
+      "ttft_ms": 823.0,
+      "decode_ms": 6237.8,
+      "total_llm_ms": 7060.9,
+      "prompt_tokens": 3780,
+      "completion_tokens": 210,
+      "decode_tps": 33.67,
+      "e2e_tps": 29.74,
+      "output_chars": 558
+    },
+    {
+      "case_id": "Q056",
+      "intent": "未收到餐",
+      "non_llm_ms": 640.6,
+      "ttft_ms": 869.3,
+      "decode_ms": 7509.7,
+      "total_llm_ms": 8379.0,
+      "prompt_tokens": 3573,
+      "completion_tokens": 246,
+      "decode_tps": 32.76,
+      "e2e_tps": 29.36,
+      "output_chars": 611
+    },
+    {
+      "case_id": "Q069",
+      "intent": "餐品洒漏",
+      "non_llm_ms": 672.3,
+      "ttft_ms": 703.6,
+      "decode_ms": 7232.1,
+      "total_llm_ms": 7935.8,
+      "prompt_tokens": 3668,
+      "completion_tokens": 221,
+      "decode_tps": 30.56,
+      "e2e_tps": 27.85,
+      "output_chars": 563
+    },
+    {
+      "case_id": "Q081",
+      "intent": "取餐柜异常",
+      "non_llm_ms": 569.9,
+      "ttft_ms": 694.5,
+      "decode_ms": 12436.1,
+      "total_llm_ms": 13130.7,
+      "prompt_tokens": 3549,
+      "completion_tokens": 249,
+      "decode_tps": 20.02,
+      "e2e_tps": 18.96,
+      "output_chars": 622
+    },
+    {
+      "case_id": "Q088",
+      "intent": "赔付与费用争议",
+      "non_llm_ms": 620.1,
+      "ttft_ms": 723.0,
+      "decode_ms": 7394.9,
+      "total_llm_ms": 8118.0,
+      "prompt_tokens": 3841,
+      "completion_tokens": 269,
+      "decode_tps": 36.38,
+      "e2e_tps": 33.14,
+      "output_chars": 638
+    },
+    {
+      "case_id": "Q094",
+      "intent": "重复投诉与催办",
+      "non_llm_ms": 523.1,
+      "ttft_ms": 499.4,
+      "decode_ms": 7704.1,
+      "total_llm_ms": 8203.4,
+      "prompt_tokens": 3107,
+      "completion_tokens": 252,
+      "decode_tps": 32.71,
+      "e2e_tps": 30.72,
+      "output_chars": 618
+    },
+    {
+      "case_id": "Q098",
+      "intent": "其他 / 无法归类",
+      "non_llm_ms": 547.4,
+      "ttft_ms": 436.1,
+      "decode_ms": 4963.0,
+      "total_llm_ms": 5399.1,
+      "prompt_tokens": 2988,
+      "completion_tokens": 216,
+      "decode_tps": 43.52,
+      "e2e_tps": 40.01,
+      "output_chars": 590
+    }
+  ]
+}

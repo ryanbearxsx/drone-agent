@@ -143,6 +143,14 @@ class SQLiteKBStore:
             max_amount_fen        INTEGER NOT NULL,
             description           TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS cfg_synonyms (
+            intent          TEXT NOT NULL,
+            term            TEXT NOT NULL,
+            tier            INTEGER NOT NULL DEFAULT 1,
+            weight          REAL NOT NULL DEFAULT 1.0,
+            PRIMARY KEY (intent, term)
+        );
         """
         with self._connect() as conn:
             conn.executescript(ddl)
@@ -206,8 +214,9 @@ class SQLiteKBStore:
                     ),
                 )
 
-            # 写入 5 张配置表
+            # 写入 5 张配置表 + 外置领域同义词表
             cfg_count = self._upsert_configs(conn, bundle.configs)
+            syn_count = self._upsert_synonyms(conn, bundle.synonyms)
 
             if activate_pointer:
                 conn.execute(
@@ -226,7 +235,19 @@ class SQLiteKBStore:
             "rules": len(bundle.rules),
             "chunks": len(bundle.chunks),
             "configs": cfg_count,
+            "synonyms": syn_count,
         }
+
+    def _upsert_synonyms(self, conn: sqlite3.Connection, synonyms: list[dict[str, Any]]) -> int:
+        if not synonyms:
+            return 0
+        conn.execute("DELETE FROM cfg_synonyms")
+        for row in synonyms:
+            conn.execute(
+                "INSERT OR REPLACE INTO cfg_synonyms (intent, term, tier, weight) VALUES (?, ?, ?, ?)",
+                (row["intent"], row["term"], int(row.get("tier", 1)), float(row.get("weight", 1.0))),
+            )
+        return len(synonyms)
 
     def _upsert_configs(self, conn: sqlite3.Connection, configs: dict[str, list[dict]]) -> int:
         total = 0
@@ -406,3 +427,19 @@ class SQLiteKBStore:
             }
             for r in rows
         }
+
+    def get_intent_synonyms(self) -> dict[str, dict[str, list[str]]]:
+        """从 cfg_synonyms 读取按意图分组的同义词（tier1=首轮核心词, all=全部扩展词）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT intent, term, tier, weight FROM cfg_synonyms ORDER BY intent ASC, tier ASC, weight DESC"
+            ).fetchall()
+        grouped: dict[str, dict[str, list[str]]] = {}
+        for r in rows:
+            bucket = grouped.setdefault(r["intent"], {"tier1": [], "all": []})
+            term = r["term"]
+            if term not in bucket["all"]:
+                bucket["all"].append(term)
+            if int(r["tier"]) == 1 and term not in bucket["tier1"]:
+                bucket["tier1"].append(term)
+        return grouped

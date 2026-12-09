@@ -107,6 +107,15 @@ CREATE TABLE IF NOT EXISTS cfg_action_whitelist (
     description          TEXT NOT NULL
 );
 
+-- 4.6 领域同义词扩展配置表（外置热维护，替代代码硬编码）
+CREATE TABLE IF NOT EXISTS cfg_synonyms (
+    intent          VARCHAR(32) NOT NULL,
+    term            VARCHAR(64) NOT NULL,
+    tier            SMALLINT NOT NULL DEFAULT 1,    -- 1=第1轮核心词, 2=第2/3轮扩展口语词
+    weight          REAL NOT NULL DEFAULT 1.0,
+    PRIMARY KEY (intent, term)
+);
+
 -- 5. 核心检索索引
 CREATE INDEX IF NOT EXISTS idx_chunk_vec_hnsw
     ON kb_chunk USING hnsw (embedding vector_cosine_ops)

@@ -187,12 +187,16 @@ class RetrievedMaterial(BaseModel):
 
 
 class RetrievalResult(BaseModel):
-    """第 ④ 步召回层完整返回结构。"""
+    """第 ④ 步召回层完整返回结构（含内部子阶段耗时埋点）。"""
     kb_version: str
     retrieval_rounds: int = Field(default=1, ge=1, le=3)
     degraded: bool = Field(default=False, description="是否因超过 1.2s/300ms 触发超时降级")
     has_applicable_rule: bool
     materials: list[RetrievedMaterial] = Field(default_factory=list)
+    stage_timings_ms: dict[str, float] = Field(
+        default_factory=dict,
+        description="检索内部子阶段耗时与缓存/下推标记（snapshot_cache_ms/r1_ms/r2_bm25_ms/embed_ms/r3_r4_vec_ms/rerank_ms/total_ms）",
+    )
 
 
 # ==============================================================================

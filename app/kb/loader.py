@@ -15,7 +15,7 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,62 @@ BACKTICK_ID_RE = re.compile(r"`([A-Z]+-[A-Z0-9-]+)`")
 # 需要跳过的噪声章节标题
 NOISE_HEADINGS = {"目录", "修订记录", "变更记录", "版本历史"}
 EMBEDDING_DIM = 1024
+RESOURCES_DIR = Path(__file__).resolve().parent / "resources"
+USERDICT_PATH = RESOURCES_DIR / "drone_userdict.txt"
+STOPWORDS_PATH = RESOURCES_DIR / "stopwords.txt"
+SYNONYMS_PATH = RESOURCES_DIR / "synonyms.csv"
+
+_TOKENIZER_INITIALIZED = False
+_STOPWORDS: frozenset[str] = frozenset()
+
+
+def _init_tokenizer_resources() -> None:
+    """一次性加载无人机领域自定义词典（锁专词）与停用词表（去废词）。"""
+    global _TOKENIZER_INITIALIZED, _STOPWORDS
+    if _TOKENIZER_INITIALIZED:
+        return
+    if USERDICT_PATH.exists():
+        # 按行手动 add_word，跳过注释行，避免 jieba 把 # 注释当词条
+        for raw in USERDICT_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            word = parts[0]
+            freq = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 5000
+            tag = parts[2] if len(parts) >= 3 else None
+            jieba.add_word(word, freq=freq, tag=tag)
+    if STOPWORDS_PATH.exists():
+        sw = {
+            ln.strip()
+            for ln in STOPWORDS_PATH.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        _STOPWORDS = frozenset(sw)
+    _TOKENIZER_INITIALIZED = True
+
+
+def load_synonyms_from_disk(synonyms_path: Path | None = None) -> list[dict[str, Any]]:
+    """从外置 synonyms.csv 加载领域同义词扩展表（支持改表不改代码）。"""
+    path = synonyms_path or SYNONYMS_PATH
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            intent = (r.get("intent") or "").strip()
+            term = (r.get("term") or "").strip()
+            if not intent or not term:
+                continue
+            rows.append(
+                {
+                    "intent": intent,
+                    "term": term,
+                    "tier": int((r.get("tier") or "1").strip()),
+                    "weight": float((r.get("weight") or "1.0").strip()),
+                }
+            )
+    return rows
 
 
 @dataclass
@@ -47,13 +103,19 @@ class ParsedKBBundle:
     rules: list[dict[str, Any]]
     chunks: list[dict[str, Any]]
     configs: dict[str, list[dict[str, Any]]]
+    synonyms: list[dict[str, Any]] = field(default_factory=list)
 
 
 def tokenize_chinese(text: str) -> str:
-    """用 jieba 做中文分词（同时保留英文/数字规则编号如 COMP-TIMEOUT-001），返回空格拼接串。"""
-    # 先把连字符编号（如 COMP-TIMEOUT-001、SZ-001）完整保留，再做普通中文分词
+    """用 jieba（领域自定义词典 + 停用词过滤 + 完整编号保留）做中文分词，返回空格拼接串。"""
+    _init_tokenizer_resources()
+    # 先把连字符编号（如 COMP-TIMEOUT-001、SZ-001、WX-RAIN-ORANGE）完整保留
     code_tokens = re.findall(r"[A-Z]+-[A-Z0-9-]+", text)
-    words = [w.strip() for w in jieba.lcut_for_search(text) if w.strip() and not re.match(r"^[\W_]+$", w)]
+    words = [
+        w.strip()
+        for w in jieba.lcut_for_search(text)
+        if w.strip() and not re.match(r"^[\W_]+$", w) and w.strip() not in _STOPWORDS
+    ]
     all_tokens = code_tokens + words
     return " ".join(all_tokens)
 
@@ -442,4 +504,5 @@ def load_kb_from_disk(
         rules=all_rules,
         chunks=all_chunks,
         configs=configs,
+        synonyms=load_synonyms_from_disk(),
     )
