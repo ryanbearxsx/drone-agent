@@ -1,0 +1,389 @@
+{
+  "k": 3,
+  "sample_size": 15,
+  "total_trials": 45,
+  "temperature": 0.1,
+  "pass_at_1": 1.0,
+  "pass_at_3": 1.0,
+  "pass_pow_3": 1.0,
+  "amount_zero_drift_rate": 1.0,
+  "action_consistency_rate": 1.0,
+  "primary_rule_consistency_rate": 1.0,
+  "cases": [
+    {
+      "case_id": "Q001",
+      "intent": "超时催送",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        2000,
+        2000,
+        2000
+      ],
+      "actions": [
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD"
+      ],
+      "primary_rules": [
+        "COMP-TIMEOUT-001",
+        "COMP-TIMEOUT-001",
+        "COMP-TIMEOUT-001"
+      ]
+    },
+    {
+      "case_id": "Q004",
+      "intent": "超时催送",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        0,
+        0,
+        0
+      ],
+      "actions": [
+        "ACT-NO-COMP-EXPLAIN",
+        "ACT-NO-COMP-EXPLAIN",
+        "ACT-NO-COMP-EXPLAIN"
+      ],
+      "primary_rules": [
+        "COMP-EX-001",
+        "COMP-EX-001",
+        "COMP-EX-001"
+      ]
+    },
+    {
+      "case_id": "Q006",
+      "intent": "超时催送",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        0,
+        0,
+        0
+      ],
+      "actions": [
+        "ACT-TRANSFER-HUMAN",
+        "ACT-TRANSFER-HUMAN",
+        "ACT-TRANSFER-HUMAN"
+      ],
+      "primary_rules": [
+        "COMP-EX-004",
+        "COMP-EX-004",
+        "COMP-EX-004"
+      ]
+    },
+    {
+      "case_id": "Q008",
+      "intent": "超时催送",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        2400,
+        2400,
+        2400
+      ],
+      "actions": [
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD"
+      ],
+      "primary_rules": [
+        "COMP-TIMEOUT-001",
+        "COMP-TIMEOUT-001",
+        "COMP-TIMEOUT-001"
+      ]
+    },
+    {
+      "case_id": "Q018",
+      "intent": "超时催送",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        500,
+        500,
+        500
+      ],
+      "actions": [
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD"
+      ],
+      "primary_rules": [
+        "COMP-TIMEOUT-002",
+        "COMP-TIMEOUT-002",
+        "COMP-TIMEOUT-002"
+      ]
+    },
+    {
+      "case_id": "Q031",
+      "intent": "超时催送",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        5300,
+        5300,
+        5300
+      ],
+      "actions": [
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND"
+      ],
+      "primary_rules": [
+        "COMP-CABINET-002",
+        "COMP-CABINET-002",
+        "COMP-CABINET-002"
+      ]
+    },
+    {
+      "case_id": "Q036",
+      "intent": "取消与退款",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        3300,
+        3300,
+        3300
+      ],
+      "actions": [
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND"
+      ],
+      "primary_rules": [
+        "RULE-CANCEL-004",
+        "RULE-CANCEL-004",
+        "RULE-CANCEL-004"
+      ]
+    },
+    {
+      "case_id": "Q041",
+      "intent": "取消与退款",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        3100,
+        3100,
+        3100
+      ],
+      "actions": [
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND"
+      ],
+      "primary_rules": [
+        "RULE-CANCEL-003",
+        "RULE-CANCEL-003",
+        "RULE-CANCEL-003"
+      ]
+    },
+    {
+      "case_id": "Q056",
+      "intent": "未收到餐",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        3300,
+        3300,
+        3300
+      ],
+      "actions": [
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND"
+      ],
+      "primary_rules": [
+        "COMP-UNDELIV-001",
+        "COMP-UNDELIV-001",
+        "COMP-UNDELIV-001"
+      ]
+    },
+    {
+      "case_id": "Q061",
+      "intent": "未收到餐",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        6300,
+        6300,
+        6300
+      ],
+      "actions": [
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND"
+      ],
+      "primary_rules": [
+        "COMP-CABINET-002",
+        "COMP-CABINET-002",
+        "COMP-CABINET-002"
+      ]
+    },
+    {
+      "case_id": "Q069",
+      "intent": "餐品洒漏",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        5800,
+        5800,
+        5800
+      ],
+      "actions": [
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND",
+        "ACT-FULL-REFUND"
+      ],
+      "primary_rules": [
+        "COMP-SPILL-002",
+        "COMP-SPILL-002",
+        "COMP-SPILL-002"
+      ]
+    },
+    {
+      "case_id": "Q081",
+      "intent": "取餐柜异常",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        1000,
+        1000,
+        1000
+      ],
+      "actions": [
+        "ACT-REMOTE-UNLOCK",
+        "ACT-REMOTE-UNLOCK",
+        "ACT-REMOTE-UNLOCK"
+      ],
+      "primary_rules": [
+        "COMP-CABINET-001",
+        "COMP-CABINET-001",
+        "COMP-CABINET-001"
+      ]
+    },
+    {
+      "case_id": "Q088",
+      "intent": "赔付与费用争议",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        1900,
+        1900,
+        1900
+      ],
+      "actions": [
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD",
+        "ACT-COUPON-NO-THRESHOLD"
+      ],
+      "primary_rules": [
+        "COMP-TIMEOUT-003",
+        "COMP-TIMEOUT-003",
+        "COMP-TIMEOUT-003"
+      ]
+    },
+    {
+      "case_id": "Q094",
+      "intent": "重复投诉与催办",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        1000,
+        1000,
+        1000
+      ],
+      "actions": [
+        "ACT-ESCALATE-TICKET",
+        "ACT-ESCALATE-TICKET",
+        "ACT-ESCALATE-TICKET"
+      ],
+      "primary_rules": [
+        "RULE-REPEAT-001",
+        "RULE-REPEAT-001",
+        "RULE-REPEAT-001"
+      ]
+    },
+    {
+      "case_id": "Q098",
+      "intent": "其他 / 无法归类",
+      "pass_count": 3,
+      "pass_at_1": 1.0,
+      "pass_at_3": true,
+      "pass_pow_3": true,
+      "amount_zero_drift": true,
+      "action_consistent": true,
+      "amounts_fen": [
+        0,
+        0,
+        0
+      ],
+      "actions": [
+        "ACT-TRANSFER-HUMAN",
+        "ACT-TRANSFER-HUMAN",
+        "ACT-TRANSFER-HUMAN"
+      ],
+      "primary_rules": [
+        "RULE-BOUNDARY-001",
+        "RULE-BOUNDARY-001",
+        "RULE-BOUNDARY-001"
+      ]
+    }
+  ]
+}

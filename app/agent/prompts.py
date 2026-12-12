@@ -15,7 +15,7 @@ from typing import Any, Optional
 from app.schemas import CockpitRequest, RetrievalResult
 from app.tools.mock_fulfillment import EvidenceBundle
 
-PROMPT_VERSION = "v1.2.0"
+PROMPT_VERSION = "v1.3.0-prefix-cache"
 
 INTENT_SYSTEM_PROMPT = """你是美团无人机外卖座舱客服的「一级意图识别模块」。
 你只回答一个问题：顾客这次进线最核心要解决什么？
@@ -99,14 +99,34 @@ ADJUDICATION_SYSTEM_PROMPT = """你是美团无人机外卖一线客服坐席的
 """
 
 
+def build_adjudication_system_prompt(action_whitelist: dict[str, dict[str, Any]]) -> str:
+    """
+    构造 KV Prefix Cache 友好的全静态 System Prompt：
+    把所有订单共享的裁定铁律、JSON 契约与动作编码白名单全部前置为字节级一致的连续静态前缀，
+    使 vLLM Automatic Prefix Caching (APC) / 云端 Prefix Cache 从 Token 0 起最大化命中缓存。
+    """
+    actions_block = "\n".join(
+        f"- {code}: {info['action_name']}（上限 {info['max_amount_fen']} 分，{info['description']}）"
+        for code, info in sorted(action_whitelist.items())
+        if code != "ACT-REJECT-ENTRY"
+    )
+    return (
+        ADJUDICATION_SYSTEM_PROMPT.rstrip()
+        + "\n\n================ 全局允许使用的动作编码白名单（静态共享前缀） ================\n"
+        + actions_block
+        + "\n"
+    )
+
+
 def build_adjudication_user_prompt(
     request: CockpitRequest,
     evidence: EvidenceBundle,
     retrieval: RetrievalResult,
     action_whitelist: dict[str, dict[str, Any]],
     retry_errors: Optional[list[str]] = None,
+    include_action_whitelist: bool = False,
 ) -> str:
-    """按 4 区隔离组装裁定 Prompt；如为第 ⑥ 步重试，则附带具体报错要求模型自我修正。"""
+    """按信任分区组装单笔动态裁定 User Prompt（所有静态白名单已前置到 System Prompt 以最大化 Prefix Cache 命中）。"""
     snap = evidence.snapshot
     citable_rules = [m for m in retrieval.materials if m.citable]
     aux_materials = [m for m in retrieval.materials if not m.citable]
@@ -121,11 +141,14 @@ def build_adjudication_user_prompt(
         for m in aux_materials
     ) or "（无）"
 
-    actions_block = "\n".join(
-        f"- {code}: {info['action_name']}（上限 {info['max_amount_fen']} 分，{info['description']}）"
-        for code, info in action_whitelist.items()
-        if code != "ACT-REJECT-ENTRY"
-    )
+    actions_section = ""
+    if include_action_whitelist:
+        actions_block = "\n".join(
+            f"- {code}: {info['action_name']}（上限 {info['max_amount_fen']} 分，{info['description']}）"
+            for code, info in sorted(action_whitelist.items())
+            if code != "ACT-REJECT-ENTRY"
+        )
+        actions_section = f"\n================ 4. 允许使用的动作编码白名单 ================\n{actions_block}\n"
 
     turns_txt = "\n".join(f"- [{t.ts}] 第{t.seq}句：{t.text}" for t in request.customer_turns)
     note_txt = request.agent_note.strip() or "（无）"
@@ -155,11 +178,8 @@ def build_adjudication_user_prompt(
 
 ================ 3. 辅助参考材料（SOP / 话术 / 历史案例，citable=false） ================
 {aux_block}
-
-================ 4. 允许使用的动作编码白名单 ================
-{actions_block}
-
-================ 5. 不可信的顾客多轮原话与坐席补充（仅供参考，冲突时以第 1 区事实为准） ================
+{actions_section}
+================ 4. 不可信的顾客多轮原话与坐席补充（仅供参考，冲突时以第 1 区事实为准） ================
 {turns_txt}
 坐席补充：{note_txt}
 """

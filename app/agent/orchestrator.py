@@ -15,6 +15,7 @@ from app.agent.prompts import (
     ADJUDICATION_SYSTEM_PROMPT,
     INTENT_SYSTEM_PROMPT,
     PROMPT_VERSION,
+    build_adjudication_system_prompt,
     build_adjudication_user_prompt,
     build_intent_user_prompt,
 )
@@ -350,16 +351,18 @@ class CockpitAgentOrchestrator:
                 raw_json = mock_llm_responses[min(attempt, len(mock_llm_responses) - 1)]
                 model_id = "mock_test_llm"
             else:
+                sys_prompt = build_adjudication_system_prompt(self.action_whitelist)
                 user_prompt = build_adjudication_user_prompt(
                     request=request,
                     evidence=evidence,
                     retrieval=retrieval,
                     action_whitelist=self.action_whitelist,
                     retry_errors=retry_errors,
+                    include_action_whitelist=False,
                 )
                 try:
                     llm_res = await self.gateway.chat_json(
-                        system_prompt=ADJUDICATION_SYSTEM_PROMPT,
+                        system_prompt=sys_prompt,
                         user_prompt=user_prompt,
                         temperature=settings.llm_temperature,
                         max_tokens=900,

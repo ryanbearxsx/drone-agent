@@ -192,7 +192,22 @@ def validate_adjudication_output(
             exp = min(order.paid_amount_fen, 20000)
             if adj.refund_amount_fen != exp:
                 errors.append(f"COMP-SPILL-002 全额退款应为 {exp} 分，你输出了 {adj.refund_amount_fen} 分")
-        # 6e. 空格丢餐 COMP-UNDELIV-001 / 柜机宕机 COMP-CABINET-002
+        # 6e. 空格丢餐 COMP-UNDELIV-001 / 洒漏 COMP-SPILL-001/002 前置系统事实核验（防顾客伪造空柜/洒漏话术诱导赔付）
+        ev_blob = " ".join(f"{e.type} {e.detail}" for e in snap.events)
+        if "COMP-UNDELIV-001" in rids and not any(k in ev_blob for k in ("未入柜", "未实际入柜", "空投异常")):
+            errors.append(
+                f"事实前置校验失败：系统事件中无格口为空/空投异常未入柜记录（当前订单状态={order.status}），"
+                "严禁轻信顾客口述套用 COMP-UNDELIV-001，请严格按系统事实重新裁定！"
+            )
+        if ({"COMP-SPILL-001", "COMP-SPILL-002"} & rids) and not any(
+            k in ev_blob for k in ("洒", "渗漏", "泼洒", "降落冲击", "降落轻度颠簸", "餐损")
+        ):
+            errors.append(
+                f"事实前置校验失败：系统事件中无降落冲击或洒漏餐损记录（当前订单状态={order.status}），"
+                "严禁仅凭顾客口述套用 COMP-SPILL-001/002！"
+            )
+
+        # 6f. 空格丢餐 COMP-UNDELIV-001 / 柜机宕机 COMP-CABINET-002 金额算式核验
         if "COMP-UNDELIV-001" in rids:
             exp_ref = min(order.paid_amount_fen, 20000)
             if adj.refund_amount_fen != exp_ref or adj.coupon_amount_fen != 500:

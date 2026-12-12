@@ -186,6 +186,13 @@ def reconcile_intent_with_facts(
             f"订单已取消（原因：{order.cancel_reason}），检索意图复核为「取消与退款」",
         )
 
+    if initial_intent in ("未收到餐", "餐品洒漏") and order.status in ("飞行中", "待起飞", "备餐中"):
+        return (
+            "超时催送",
+            True,
+            f"顾客声称「{initial_intent}」，但系统核实订单当前仍处于「{order.status}」尚未入柜送达，检索意图复核为「超时催送」",
+        )
+
     return initial_intent, False, ""
 
 
